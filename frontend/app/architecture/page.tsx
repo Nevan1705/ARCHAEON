@@ -1,27 +1,33 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api, Repository, ArchitectureNode, ArchitectureEdge } from "@/lib/api";
-import { 
-  ReactFlow, 
-  Background, 
-  Controls, 
-  useNodesState, 
+import { useCallback, useEffect, useState } from "react";
+import { api, ArchitectureNode, Repository } from "@/lib/api";
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  MarkerType,
+  ReactFlow,
   useEdgesState,
-  MarkerType
+  useNodesState,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { 
-  Server, 
-  Database, 
-  Code, 
-  ExternalLink,
-  ShieldCheck,
-  CheckCircle,
-  HelpCircle,
-  AlertTriangle,
-  Info
-} from "lucide-react";
+import { PageHeader, RepoPicker, EmptyState } from "@/components/page-header";
+import { ConfidenceRing } from "@/components/ui/confidence-ring";
+import { cn } from "@/lib/utils";
+import { RotateCw } from "lucide-react";
+
+/** Tier -> vertical band + edge colour. Paper nodes, ink type, no neon. */
+const TIERS: Record<string, { row: number; edge: string; fill: string }> = {
+  frontend: { row: 0, edge: "oklch(53% 0.085 178)", fill: "oklch(94% 0.028 178)" },
+  backend: { row: 1, edge: "oklch(55% 0.155 42)", fill: "oklch(93.5% 0.035 58)" },
+  services: { row: 2, edge: "oklch(48% 0.125 258)", fill: "oklch(94.5% 0.03 258)" },
+  modules: { row: 2, edge: "oklch(48% 0.125 258)", fill: "oklch(94.5% 0.03 258)" },
+  databases: { row: 3, edge: "oklch(52% 0.12 72)", fill: "oklch(95% 0.042 84)" },
+  queues: { row: 3, edge: "oklch(52% 0.12 72)", fill: "oklch(95% 0.042 84)" },
+  workers: { row: 3, edge: "oklch(52% 0.12 72)", fill: "oklch(95% 0.042 84)" },
+};
+const FALLBACK_TIER = { row: 4, edge: "oklch(54% 0.014 55)", fill: "oklch(94.4% 0.013 80)" };
 
 export default function ArchitecturePage() {
   const [repositories, setRepositories] = useState<Repository[]>([]);
@@ -29,343 +35,288 @@ export default function ArchitecturePage() {
   const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [selectedNode, setSelectedNode] = useState<ArchitectureNode | null>(null);
-  
-  const [nodes, setNodes, onNodesChange] = useNodesState([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<any>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<any>([]);
+
+  const loadArchitecture = useCallback(
+    async (repoId: number) => {
+      setLoading(true);
+      try {
+        const data = await api.getRepositoryArchitecture(repoId);
+        const perRow: Record<number, number> = {};
+
+        const laid = data.nodes.map((node) => {
+          const tier = TIERS[node.type.toLowerCase()] ?? FALLBACK_TIER;
+          const col = perRow[tier.row] ?? 0;
+          perRow[tier.row] = col + 1;
+          return {
+            id: node.id,
+            position: { x: 60 + col * 250, y: 40 + tier.row * 160 },
+            data: { label: node.name, ...node },
+            style: {
+              width: 214,
+              padding: "12px 14px",
+              background: "oklch(99.3% 0.005 85)",
+              color: "oklch(20% 0.018 50)",
+              border: `1.5px solid ${tier.edge}`,
+              borderTop: `4px solid ${tier.edge}`,
+              borderRadius: 10,
+              boxShadow: "0 2px 4px oklch(20% 0.018 50 / 0.04), 0 12px 24px -14px oklch(20% 0.018 50 / 0.18)",
+              fontFamily: "var(--font-sans)",
+              fontSize: 13,
+              fontWeight: 600,
+              textAlign: "left" as const,
+              cursor: "pointer",
+            },
+          };
+        });
+
+        const wired = data.edges.map((edge) => ({
+          id: edge.id,
+          source: edge.source,
+          target: edge.target,
+          label: edge.type,
+          animated: edge.confidence >= 0.7,
+          style: { stroke: "oklch(70% 0.012 60)", strokeWidth: 1.4 },
+          labelStyle: {
+            fill: "oklch(54% 0.014 55)",
+            fontSize: 10,
+            fontFamily: "var(--font-mono)",
+            letterSpacing: "0.06em",
+          },
+          labelBgStyle: { fill: "oklch(97.2% 0.009 82)" },
+          labelBgPadding: [5, 3] as [number, number],
+          labelBgBorderRadius: 3,
+          markerEnd: { type: MarkerType.ArrowClosed, color: "oklch(70% 0.012 60)", width: 16, height: 16 },
+          data: edge,
+        }));
+
+        setNodes(laid);
+        setEdges(wired);
+        setSelectedNode(data.nodes[0] ?? null);
+      } catch {
+        setNodes([]);
+        setEdges([]);
+        setSelectedNode(null);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [setEdges, setNodes],
+  );
 
   useEffect(() => {
-    async function loadRepos() {
+    (async () => {
       try {
         const repos = await api.listRepositories();
         setRepositories(repos);
-        if (repos.length > 0) {
-          // Select last active repository
-          setSelectedRepoId(repos[repos.length - 1].id);
-        } else {
-          setLoading(false);
-        }
-      } catch (err) {
-        console.error("Failed to load repositories:", err);
+        if (repos.length) setSelectedRepoId(repos[repos.length - 1].id);
+        else setLoading(false);
+      } catch {
         setLoading(false);
       }
-    }
-    loadRepos();
+    })();
   }, []);
 
   useEffect(() => {
-    if (selectedRepoId !== null) {
-      loadArchitecture(selectedRepoId);
-    }
-  }, [selectedRepoId]);
-
-  async function loadArchitecture(repoId: number) {
-    setLoading(true);
-    try {
-      const data = await api.getRepositoryArchitecture(repoId);
-      
-      // Calculate coordinates dynamically
-      const typeCounts: Record<string, number> = {};
-      const formattedNodes = data.nodes.map((node) => {
-        const type = node.type.toLowerCase();
-        let y = 300;
-        if (type === "frontend") y = 60;
-        else if (type === "backend") y = 200;
-        else if (type === "services" || type === "modules") y = 340;
-        else if (type === "databases" || type === "queues" || type === "workers") y = 480;
-        else y = 620; // external APIs or others
-        
-        const count = typeCounts[type] || 0;
-        typeCounts[type] = count + 1;
-        const x = 100 + count * 260;
-        
-        // Pick badge color based on node type
-        let borderColor = "rgba(6, 182, 212, 0.4)";
-        let glowColor = "0 0 10px rgba(6, 182, 212, 0.25)";
-        if (type === "databases") {
-          borderColor = "rgba(245, 158, 11, 0.5)";
-          glowColor = "0 0 10px rgba(245, 158, 11, 0.25)";
-        } else if (type === "frontend") {
-          borderColor = "rgba(16, 185, 129, 0.5)";
-          glowColor = "0 0 10px rgba(16, 185, 129, 0.25)";
-        } else if (type === "external apis") {
-          borderColor = "rgba(139, 92, 246, 0.5)";
-          glowColor = "0 0 10px rgba(139, 92, 246, 0.25)";
-        }
-
-        return {
-          id: node.id,
-          position: { x, y },
-          data: { label: node.name, ...node },
-          style: {
-            background: "rgba(10, 15, 30, 0.95)",
-            color: "#ffffff",
-            border: `1px solid ${borderColor}`,
-            borderRadius: "10px",
-            boxShadow: glowColor,
-            padding: "12px",
-            fontFamily: "monospace",
-            fontSize: "12px",
-            width: "220px",
-            cursor: "pointer",
-            transition: "all 0.2s"
-          },
-        };
-      });
-
-      const formattedEdges = data.edges.map((edge) => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        label: edge.type,
-        animated: true,
-        style: { stroke: "rgba(6, 182, 212, 0.5)", strokeWidth: 1.5 },
-        labelStyle: { fill: "#a5f3fc", fontSize: 9, fontFamily: "monospace", fillOpacity: 0.8 },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: "rgba(6, 182, 212, 0.5)",
-        },
-        data: edge
-      }));
-
-      setNodes(formattedNodes);
-      setEdges(formattedEdges);
-      
-      // Auto-select first node if available
-      if (data.nodes.length > 0) {
-        setSelectedNode(data.nodes[0]);
-      } else {
-        setSelectedNode(null);
-      }
-    } catch (err) {
-      console.error("Failed to load architecture graph:", err);
-      setNodes([]);
-      setEdges([]);
-      setSelectedNode(null);
-    } finally {
-      setLoading(false);
-    }
-  }
+    if (selectedRepoId !== null) loadArchitecture(selectedRepoId);
+  }, [selectedRepoId, loadArchitecture]);
 
   async function triggerAnalysis() {
     if (selectedRepoId === null) return;
     setAnalyzing(true);
     try {
       await api.analyzeRepository(selectedRepoId);
-      // Wait a moment then reload
-      setTimeout(() => {
-        loadArchitecture(selectedRepoId);
-        setAnalyzing(false);
-      }, 3000);
-    } catch (err) {
-      console.error("Analysis trigger failed:", err);
+      await new Promise((r) => setTimeout(r, 3000));
+      await loadArchitecture(selectedRepoId);
+    } finally {
       setAnalyzing(false);
     }
   }
 
-  const activeRepo = repositories.find(r => r.id === selectedRepoId);
-
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)] space-y-6 animate-fade-in pr-2">
-      {/* Top Controls Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-cyan-500/10">
-        <div>
-          <span className="text-cyan-400 font-mono text-xs tracking-widest uppercase">Visualization</span>
-          <h1 className="text-3xl font-extrabold tracking-wider font-mono text-white glow-text-cyan mt-0.5">Architecture Explorer</h1>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <select 
-            value={selectedRepoId || ""} 
-            onChange={(e) => setSelectedRepoId(Number(e.target.value))}
-            className="bg-slate-950/80 border border-cyan-500/30 text-white font-mono text-xs rounded-lg px-3 py-2 outline-none focus:border-cyan-400 focus:glow-border-cyan"
-          >
-            {repositories.map((repo) => (
-              <option key={repo.id} value={repo.id}>
-                {repo.name}
-              </option>
-            ))}
-          </select>
-
-          <button
-            onClick={triggerAnalysis}
-            disabled={analyzing || selectedRepoId === null}
-            className="flex items-center gap-2 bg-cyan-950/40 hover:bg-cyan-900/60 border border-cyan-500/30 hover:border-cyan-400 text-cyan-400 font-mono text-xs px-4 py-2 rounded-lg transition-all duration-200 glow-border-cyan disabled:opacity-50"
-          >
-            {analyzing ? "ANALYZING..." : "RE-ANALYZE REPO"}
-          </button>
-        </div>
-      </div>
+    <div className="flex min-h-[calc(100vh-6rem)] flex-col animate-fade">
+      <PageHeader
+        eyebrow="Stage 03 / Structure"
+        title="Architecture explorer"
+        lede="Components are placed by tier, top to bottom: interface, service core, internal modules, then storage and anything external."
+        actions={
+          <>
+            <RepoPicker repositories={repositories} value={selectedRepoId} onChange={setSelectedRepoId} />
+            <button onClick={triggerAnalysis} disabled={analyzing || selectedRepoId === null} className="btn btn-outline btn-sm">
+              {analyzing && <RotateCw className="h-3.5 w-3.5 animate-spin" />}
+              {analyzing ? "Re-analysing" : "Re-analyse"}
+            </button>
+          </>
+        }
+      />
 
       {loading ? (
-        <div className="flex-1 flex items-center justify-center font-mono text-slate-400 text-sm">
-          Generating architecture graph...
+        <div className="grid flex-1 gap-6 lg:grid-cols-[1.6fr_1fr]">
+          <div className="skeleton min-h-[520px] rounded-lg" />
+          <div className="space-y-4 rounded-lg border border-rule bg-paper-raised p-6">
+            <div className="skeleton h-6 w-24 rounded-xs" />
+            <div className="skeleton h-7 w-2/3" />
+            <div className="skeleton h-20 w-full" />
+            <div className="skeleton h-3 w-1/2" />
+            <div className="skeleton h-3 w-2/5" />
+          </div>
         </div>
       ) : nodes.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center text-center space-y-4 p-8 glass-panel rounded-xl">
-          <AlertTriangle className="w-12 h-12 text-amber-500" />
-          <h3 className="text-lg font-mono text-white font-semibold">No Architecture Data Persisted</h3>
-          <p className="text-sm font-mono text-slate-400 max-w-md">
-            This repository has not been processed through the Phase 2 AI Agents mapping pipeline. Click Analyze below to start.
-          </p>
-          <button
-            onClick={triggerAnalysis}
-            disabled={analyzing}
-            className="bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 px-5 py-2.5 rounded-lg font-mono text-xs glow-border-cyan"
-          >
-            {analyzing ? "Analyzing Codebase..." : "Trigger AI Agents Analysis"}
-          </button>
+        <div className="plate flex-1">
+          <EmptyState
+            title="No structure recovered yet"
+            body="This repository has not been through the mapping pipeline. Run the agents and the component graph will be persisted with the evidence behind every edge."
+            action={
+              <button onClick={triggerAnalysis} disabled={analyzing} className="btn btn-primary">
+                {analyzing ? "Analysing codebase" : "Run mapping agents"}
+              </button>
+            }
+          />
         </div>
       ) : (
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-6 min-h-0">
-          {/* React Flow Box */}
-          <div className="lg:col-span-2 relative glass-panel rounded-xl overflow-hidden h-[550px] lg:h-full border border-cyan-500/10">
+        <div className="grid flex-1 gap-6 lg:grid-cols-[1.6fr_1fr]">
+          <div className="relative min-h-[560px] overflow-hidden rounded-lg border border-rule bg-paper-raised">
             <ReactFlow
               nodes={nodes}
               edges={edges}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
-              onNodeClick={(_, node) => {
-                setSelectedNode(node.data as ArchitectureNode);
-              }}
+              onNodeClick={(_, node) => setSelectedNode(node.data as unknown as ArchitectureNode)}
               fitView
               minZoom={0.2}
-              maxZoom={1.5}
+              maxZoom={1.6}
+              proOptions={{ hideAttribution: true }}
             >
-              <Background color="#22d3ee" opacity={0.05} gap={16} />
-              <Controls className="!bg-slate-950 !border-cyan-500/30 !text-white [&>button]:!border-cyan-500/10 hover:[&>button]:!bg-cyan-500/10" />
+              <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="oklch(85% 0.012 70)" />
+              <Controls showInteractive={false} position="bottom-right" />
             </ReactFlow>
-            <div className="absolute top-4 left-4 p-2 bg-slate-950/80 border border-cyan-500/20 rounded font-mono text-[10px] text-cyan-400 pointer-events-none">
-              Tiers: Frontend → Backend → Modules/Services → Databases
+
+            <div className="pointer-events-none absolute left-4 top-4 flex flex-wrap gap-x-4 gap-y-1.5 rounded-sm border border-rule bg-paper-raised/95 px-3 py-2">
+              {[
+                ["Interface", "oklch(53% 0.085 178)"],
+                ["Service", "oklch(55% 0.155 42)"],
+                ["Module", "oklch(48% 0.125 258)"],
+                ["Storage", "oklch(52% 0.12 72)"],
+              ].map(([label, colour]) => (
+                <span key={label} className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full" style={{ background: colour }} />
+                  <span className="font-mono text-2xs uppercase tracking-[0.1em] text-ink-mute">{label}</span>
+                </span>
+              ))}
             </div>
           </div>
 
-          {/* Node detail side panel */}
-          <div className="glass-panel p-6 rounded-xl flex flex-col min-h-0 overflow-y-auto border border-cyan-500/10 space-y-6">
+          <aside className="max-h-[calc(100vh-14rem)] overflow-y-auto rounded-lg border border-rule bg-paper-raised">
             {selectedNode ? (
-              <div className="space-y-6">
-                <div>
-                  <div className="flex justify-between items-start">
-                    <span className="text-[10px] font-mono font-medium px-2 py-0.5 rounded border border-cyan-500/30 bg-cyan-950/40 text-cyan-400 uppercase tracking-widest">
-                      {selectedNode.type}
-                    </span>
-                    <div className="flex items-center gap-1.5 text-xs font-mono text-slate-400">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{Math.round(selectedNode.confidence * 100)}% confidence</span>
-                    </div>
+              <div>
+                <header className="border-b border-rule p-6">
+                  <span className="tag-accent tag">{selectedNode.type}</span>
+                  <h2 className="display mt-3 break-words text-lg">{selectedNode.name}</h2>
+                  <div className="mt-4">
+                    <ConfidenceRing value={selectedNode.confidence} label="Confidence" />
                   </div>
-                  <h2 className="text-xl font-bold font-mono text-white mt-2 truncate">{selectedNode.name}</h2>
-                </div>
+                </header>
 
-                {/* Responsibility description */}
-                <div className="p-3 bg-cyan-950/15 border border-cyan-500/10 rounded-lg">
-                  <h4 className="text-xs font-mono text-cyan-400 font-semibold uppercase tracking-wider mb-1">Core Responsibility</h4>
-                  <p className="text-xs font-mono text-slate-300 leading-relaxed">
-                    {selectedNode.responsibility}
-                  </p>
-                </div>
+                <section className="border-b border-rule p-6">
+                  <div className="label">Responsibility</div>
+                  <p className="measure mt-2 text-sm leading-relaxed text-ink-soft">{selectedNode.responsibility}</p>
+                </section>
 
-                {/* Grid: Callers, Callees & Dependencies */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <h4 className="text-[10px] font-mono text-slate-400 uppercase tracking-wider mb-1.5">Callers</h4>
-                    {selectedNode.callers && selectedNode.callers.length > 0 ? (
-                      <div className="flex flex-wrap gap-1">
-                        {selectedNode.callers.map(c => (
-                          <span key={c} className="text-[9px] font-mono bg-slate-900 border border-slate-800 text-slate-300 px-1.5 py-0.5 rounded">
-                            {c}
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="text-[10px] font-mono text-slate-600">None detected</span>
-                    )}
+                <section className="grid grid-cols-2 gap-6 border-b border-rule p-6">
+                  <TagGroup title="Callers" items={selectedNode.callers} />
+                  <TagGroup title="Callees" items={selectedNode.callees} />
+                  <div className="col-span-2">
+                    <TagGroup title="Dependencies" items={selectedNode.dependencies} accent />
                   </div>
+                </section>
 
-                  <div>
-                    <h4 className="text-[10px] font-mono text-slate-400 uppercase tracking-wider mb-1.5">Callees</h4>
-                    {selectedNode.callees && selectedNode.callees.length > 0 ? (
-                      <div className="flex flex-wrap gap-1">
-                        {selectedNode.callees.map(c => (
-                          <span key={c} className="text-[9px] font-mono bg-slate-900 border border-slate-800 text-slate-300 px-1.5 py-0.5 rounded">
-                            {c}
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="text-[10px] font-mono text-slate-600">None detected</span>
-                    )}
-                  </div>
-                </div>
+                {(selectedNode.verified_facts?.length ||
+                  selectedNode.inferences?.length ||
+                  selectedNode.assumptions?.length ||
+                  selectedNode.unknowns?.length) ? (
+                  <section className="border-b border-rule p-6">
+                    <div className="label">Interpretation</div>
+                    <ClaimList kind="Fact" tone="patina" items={selectedNode.verified_facts} />
+                    <ClaimList kind="Inference" tone="lapis" items={selectedNode.inferences} />
+                    <ClaimList kind="Assumption" tone="ochre" items={selectedNode.assumptions} />
+                    <ClaimList kind="Unknown" tone="mute" items={selectedNode.unknowns} />
+                  </section>
+                ) : null}
 
-                <div>
-                  <h4 className="text-[10px] font-mono text-slate-400 uppercase tracking-wider mb-1.5">Package Dependencies</h4>
-                  {selectedNode.dependencies && selectedNode.dependencies.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
-                      {selectedNode.dependencies.map(d => (
-                        <span key={d} className="text-[9px] font-mono bg-cyan-950/20 border border-cyan-500/20 text-cyan-300 px-1.5 py-0.5 rounded">
-                          {d}
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="text-[10px] font-mono text-slate-600">No external dependencies</span>
-                  )}
-                </div>
-
-                {/* Intent Details: Facts, Inferences, etc. */}
-                {(selectedNode.verified_facts?.length > 0 || selectedNode.inferences?.length > 0) && (
-                  <div className="space-y-3 pt-3 border-t border-slate-800">
-                    <h4 className="text-xs font-mono text-slate-400 font-semibold uppercase tracking-wider">Subsystem Intel</h4>
-                    
-                    {selectedNode.verified_facts?.map((fact, idx) => (
-                      <div key={idx} className="flex items-start gap-2 text-xs font-mono text-slate-300">
-                        <CheckCircle className="w-3.5 h-3.5 text-emerald-400 mt-0.5 shrink-0" />
-                        <span>{fact}</span>
-                      </div>
-                    ))}
-
-                    {selectedNode.inferences?.map((inf, idx) => (
-                      <div key={idx} className="flex items-start gap-2 text-xs font-mono text-slate-300">
-                        <Info className="w-3.5 h-3.5 text-cyan-400 mt-0.5 shrink-0" />
-                        <span>{inf}</span>
-                      </div>
-                    ))}
-
-                    {selectedNode.assumptions?.map((ass, idx) => (
-                      <div key={idx} className="flex items-start gap-2 text-xs font-mono text-slate-400">
-                        <HelpCircle className="w-3.5 h-3.5 text-slate-500 mt-0.5 shrink-0" />
-                        <span className="italic">Assumption: {ass}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Evidence Tracking */}
-                {selectedNode.evidence && selectedNode.evidence.length > 0 && (
-                  <div className="space-y-3 pt-3 border-t border-slate-800">
-                    <h4 className="text-xs font-mono text-slate-400 font-semibold uppercase tracking-wider">Supporting Evidence</h4>
-                    <div className="space-y-2 max-h-[180px] overflow-y-auto pr-1">
-                      {selectedNode.evidence.map((ev, idx) => (
-                        <div key={idx} className="p-2 bg-slate-950 border border-slate-800 rounded font-mono text-[10px] space-y-1">
-                          <div className="flex justify-between items-center text-slate-500">
-                            <span className="text-cyan-500/80">{ev.source_type}</span>
-                            <span>{ev.source_reference}</span>
+                {selectedNode.evidence?.length > 0 && (
+                  <section className="p-6">
+                    <div className="label">Evidence</div>
+                    <ol className="mt-3 space-y-4">
+                      {selectedNode.evidence.map((ev, i) => (
+                        <li key={ev.evidence_id ?? i} className="border-b border-rule pb-4 last:border-0 last:pb-0">
+                          <div className="flex items-baseline justify-between gap-3">
+                            <span className="font-mono text-2xs uppercase tracking-[0.1em] text-clay-deep">{ev.source_type}</span>
+                            <span className="truncate font-mono text-2xs text-ink-faint" title={ev.source_reference}>
+                              {ev.source_reference}
+                            </span>
                           </div>
-                          <p className="text-slate-300 leading-normal">{ev.content}</p>
-                        </div>
+                          <p className="mt-1.5 text-xs leading-relaxed text-ink-soft">{ev.content}</p>
+                        </li>
                       ))}
-                    </div>
-                  </div>
+                    </ol>
+                  </section>
                 )}
               </div>
             ) : (
-              <div className="flex-1 flex items-center justify-center font-mono text-slate-500 text-xs">
-                Select a component node to view detailing intelligence
-              </div>
+              <EmptyState title="Nothing selected" body="Click any component in the graph to read its responsibility, evidence and confidence." />
             )}
-          </div>
+          </aside>
         </div>
       )}
     </div>
+  );
+}
+
+function TagGroup({ title, items, accent }: { title: string; items?: string[]; accent?: boolean }) {
+  return (
+    <div>
+      <div className="label">{title}</div>
+      {!items || items.length === 0 ? (
+        <p className="mt-1.5 text-xs text-ink-faint">None detected</p>
+      ) : (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {items.map((item) => (
+            <span key={item} className={cn("tag", accent && "tag-accent")}>
+              {item}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ClaimList({
+  kind,
+  items,
+  tone,
+}: {
+  kind: string;
+  items?: string[];
+  tone: "patina" | "lapis" | "ochre" | "mute";
+}) {
+  if (!items || items.length === 0) return null;
+  const colour = {
+    patina: "text-patina-deep",
+    lapis: "text-lapis",
+    ochre: "text-ochre-deep",
+    mute: "text-ink-faint",
+  }[tone];
+  return (
+    <ul className="mt-3 space-y-2">
+      {items.map((item, i) => (
+        <li key={i} className="grid grid-cols-[86px_1fr] gap-3 text-xs">
+          <span className={cn("font-mono text-2xs uppercase tracking-[0.1em]", colour)}>{kind}</span>
+          <span className="leading-relaxed text-ink-soft">{item}</span>
+        </li>
+      ))}
+    </ul>
   );
 }

@@ -85,3 +85,8 @@ Thumbs.db
 # Logs & Temporary Files
 *.log
 scratch/
+
+# TypeScript build artifacts
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+frontend/tsconfig.tsbuildinfo

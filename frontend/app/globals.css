@@ -1,98 +1,292 @@
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=DM+Mono:ital,wght@0,300;0,400;0,500;1,400&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@300;400;500;600;700&family=Orbitron:wght@400;500;700;900&family=Outfit:wght@200;300;400;500;600;700;800&display=swap');
-
 @layer base {
   :root {
-    --background: 224 71% 4%;
-    --foreground: 210 40% 98%;
-    
-    --card: 224 71% 6%;
-    --card-foreground: 210 40% 98%;
-    
-    --popover: 224 71% 4%;
-    --popover-foreground: 210 40% 98%;
-    
-    --primary: 190 90% 50%;
-    --primary-foreground: 224 71% 4%;
-    
-    --secondary: 224 30% 12%;
-    --secondary-foreground: 210 40% 98%;
-    
-    --muted: 224 20% 15%;
-    --muted-foreground: 215 20% 65%;
-    
-    --accent: 190 80% 15%;
-    --accent-foreground: 190 90% 50%;
-    
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    
-    --border: 224 30% 12%;
-    --input: 224 30% 12%;
-    --ring: 190 90% 50%;
-    
-    --radius: 0.75rem;
-  }
-}
+    --font-display: 'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif;
+    --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: 'DM Mono', ui-monospace, 'SFMono-Regular', monospace;
 
-@layer base {
+    /* z-index is semantic, never a magic 9999 */
+    --z-sticky: 20;
+    --z-rail: 30;
+    --z-popover: 40;
+    --z-modal: 50;
+    --z-toast: 60;
+  }
+
+  * {
+    @apply border-rule;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
+
   body {
-    background-color: hsl(var(--background));
-    color: hsl(var(--foreground));
-    font-family: 'Outfit', sans-serif;
-    overflow-x: hidden;
+    @apply bg-paper text-ink font-sans;
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 
-  code, pre {
-    font-family: 'Fira Code', monospace;
+  h1, h2, h3, h4 {
+    @apply font-display;
+    text-wrap: balance;
+  }
+
+  p { text-wrap: pretty; }
+
+  code, pre, .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  code, pre { font-feature-settings: 'liga' 0, 'calt' 0; }
+
+  ::selection {
+    background: oklch(55% 0.155 42 / 0.2);
+    color: oklch(20% 0.018 50);
+  }
+
+  :focus-visible {
+    outline: 2px solid oklch(55% 0.155 42);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+
+  /* scrollbars: hairline, not chrome */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: oklch(80% 0.014 65);
+    border-radius: 99px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: oklch(65% 0.02 60); background-clip: content-box; }
+
+  .scroll-dark::-webkit-scrollbar-thumb { background: oklch(34% 0.014 58); background-clip: content-box; }
+}
+
+@layer components {
+  /* ------------------------------------------------------------------
+     Surfaces. "Plates" not cards: hairline border, near-flat, one
+     shadow step. Grouping mostly comes from spacing and rules instead.
+     ------------------------------------------------------------------ */
+  .plate {
+    @apply bg-paper-raised border border-rule rounded-lg;
+  }
+  .plate-flat {
+    @apply bg-paper-raised border border-rule rounded-lg shadow-plate;
+  }
+  .plate-sunk {
+    @apply bg-paper-sunk border border-rule rounded-md;
+  }
+  .hairline { @apply border-t border-rule; }
+
+  /* ------------------------------------------------------------------
+     Type roles
+     ------------------------------------------------------------------ */
+  .eyebrow {
+    @apply font-mono text-2xs uppercase text-ink-mute;
+    letter-spacing: 0.14em;
+  }
+  .label {
+    @apply font-mono text-2xs uppercase text-ink-mute;
+    letter-spacing: 0.1em;
+  }
+  .display {
+    @apply font-display font-extrabold text-ink;
+    font-variation-settings: 'opsz' 72;
+  }
+  .measure { max-width: 68ch; }
+
+  /* ------------------------------------------------------------------
+     Controls
+     ------------------------------------------------------------------ */
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 h-10 px-4 rounded font-sans text-sm font-semibold
+           transition-[transform,background-color,border-color,color,box-shadow] duration-150 ease-out-quart
+           disabled:opacity-40 disabled:pointer-events-none select-none;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary { @apply bg-clay text-paper-raised hover:bg-clay-deep; }
+  .btn-ink { @apply bg-ink text-paper-raised hover:bg-ink-soft; }
+  .btn-outline { @apply bg-paper-raised text-ink border border-rule-strong hover:border-ink-soft hover:bg-paper-sunk; }
+  .btn-quiet { @apply text-ink-soft hover:text-ink hover:bg-paper-deep; }
+  .btn-sm { @apply h-8 px-3 text-xs; }
+  .btn-lg { @apply h-12 px-6 text-base; }
+
+  .field {
+    @apply w-full h-10 px-3 bg-paper-raised border border-rule-strong rounded text-sm text-ink
+           placeholder:text-ink-faint transition-[border-color,box-shadow] duration-150 ease-out-quart
+           focus:outline-none focus:border-clay focus:shadow-ring;
+  }
+  .field-area {
+    @apply w-full px-3 py-2 bg-paper-raised border border-rule-strong rounded font-mono text-xs text-ink leading-relaxed
+           placeholder:text-ink-faint transition-[border-color,box-shadow] duration-150 ease-out-quart
+           focus:outline-none focus:border-clay focus:shadow-ring resize-none;
+  }
+  .select {
+    @apply h-9 pl-3 pr-8 bg-paper-raised border border-rule-strong rounded font-mono text-xs text-ink
+           appearance-none cursor-pointer transition-colors duration-150 hover:border-ink-faint
+           focus:outline-none focus:border-clay focus:shadow-ring;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23786a5e' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.7rem center;
+  }
+
+  /* ------------------------------------------------------------------
+     Status vocabulary. Flat tint + hairline, consistent everywhere.
+     ------------------------------------------------------------------ */
+  .pill {
+    @apply inline-flex items-center gap-1.5 h-6 px-2 rounded-xs font-mono text-2xs uppercase border;
+    letter-spacing: 0.08em;
+  }
+  .pill-done { @apply bg-patina-tint text-patina-deep border-patina/25; }
+  .pill-live { @apply bg-clay-tint text-clay-deep border-clay/25; }
+  .pill-wait { @apply bg-paper-sunk text-ink-mute border-rule-strong; }
+  .pill-fail { @apply bg-crimson-tint text-crimson border-crimson/25; }
+  .pill-warn { @apply bg-ochre-tint text-ochre-deep border-ochre/30; }
+  .pill-info { @apply bg-lapis-tint text-lapis border-lapis/25; }
+
+  .tag {
+    @apply inline-flex items-center h-6 px-2 rounded-xs bg-paper-sunk border border-rule font-mono text-2xs text-ink-soft;
+    letter-spacing: 0.02em;
+  }
+  .tag-accent { @apply bg-clay-tint border-clay/20 text-clay-deep; }
+
+  /* ------------------------------------------------------------------
+     Ledgers. Dense tabular data beats a grid of identical cards.
+     ------------------------------------------------------------------ */
+  .ledger { @apply w-full text-left border-collapse; }
+  .ledger thead th {
+    @apply pb-2 pr-4 font-mono text-2xs uppercase text-ink-mute font-normal align-bottom;
+    letter-spacing: 0.1em;
+    border-bottom: 1px solid oklch(80% 0.014 65);
+  }
+  .ledger tbody td {
+    @apply py-3 pr-4 text-sm text-ink-soft align-middle;
+    border-bottom: 1px solid oklch(88% 0.010 65);
+  }
+  .ledger tbody tr:last-child td { border-bottom: 0; }
+  .ledger tbody tr { transition: background-color 0.14s cubic-bezier(0.25, 1, 0.5, 1); }
+  .ledger tbody tr:hover { background: oklch(94.4% 0.013 80 / 0.7); }
+  .ledger .idx { @apply font-mono text-xs text-ink-faint tnum; }
+
+  /* ------------------------------------------------------------------
+     Terminal. The single deliberate inversion in the whole product:
+     a shell should look like a shell.
+     ------------------------------------------------------------------ */
+  .terminal {
+    @apply bg-obsidian rounded-md overflow-hidden;
+    border: 1px solid oklch(34% 0.014 58);
+  }
+  .terminal-body {
+    @apply font-mono text-xs leading-relaxed p-4 overflow-auto scroll-dark;
+    color: oklch(88% 0.012 80);
+    letter-spacing: 0.01em;
+  }
+  .terminal-tab {
+    @apply px-4 h-9 inline-flex items-center font-mono text-2xs uppercase transition-colors duration-150;
+    letter-spacing: 0.1em;
+    color: oklch(62% 0.014 58);
+  }
+  .terminal-tab:hover { color: oklch(88% 0.012 80); }
+  .terminal-tab[data-active='true'] {
+    color: oklch(97% 0.01 80);
+    background: oklch(27% 0.014 58);
+  }
+
+  /* ------------------------------------------------------------------
+     Meters
+     ------------------------------------------------------------------ */
+  .meter {
+    @apply relative h-1 w-full rounded-full overflow-hidden bg-paper-deep;
+  }
+  .meter > i {
+    @apply absolute inset-y-0 left-0 block rounded-full bg-clay;
+    transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .meter-track-patina > i { @apply bg-patina; }
+
+  .skeleton {
+    @apply rounded-sm;
+    background: linear-gradient(90deg, oklch(94.4% 0.013 80) 25%, oklch(97.5% 0.008 82) 50%, oklch(94.4% 0.013 80) 75%);
+    background-size: 200% 100%;
+    @apply animate-shimmer;
+  }
+
+  /* ------------------------------------------------------------------
+     Stepper (research chain)
+     ------------------------------------------------------------------ */
+  .step-node {
+    @apply relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border font-mono text-2xs;
+  }
+  .step-done { @apply bg-patina text-paper-raised border-patina; }
+  .step-live { @apply bg-clay text-paper-raised border-clay; }
+  .step-idle { @apply bg-paper-raised text-ink-faint border-rule-strong; }
+}
+
+@layer utilities {
+  /* paper grain: 1 SVG, no image request, adds tactility without glass */
+  .grain::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.42;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.28'/%3E%3C/svg%3E");
+  }
+
+  .stagger > * { animation: rise 0.62s cubic-bezier(0.16, 1, 0.3, 1) both; }
+  .stagger > *:nth-child(1) { animation-delay: 0ms; }
+  .stagger > *:nth-child(2) { animation-delay: 55ms; }
+  .stagger > *:nth-child(3) { animation-delay: 110ms; }
+  .stagger > *:nth-child(4) { animation-delay: 165ms; }
+  .stagger > *:nth-child(5) { animation-delay: 220ms; }
+  .stagger > *:nth-child(6) { animation-delay: 275ms; }
+  .stagger > *:nth-child(n+7) { animation-delay: 320ms; }
+
+  .delay-i { animation-delay: calc(var(--i, 0) * 45ms); }
+
+  /* ---------- 3D scene primitives (pure CSS transforms, GPU only) ---------- */
+  .scene-3d { perspective: 1100px; perspective-origin: 50% 42%; }
+  .stage-3d { transform-style: preserve-3d; }
+  .plane { transform-style: preserve-3d; backface-visibility: visible; }
+
+  .no-motion-safe { }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
-/* Custom Scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* ---------------- React Flow overrides: paper, not neon ---------------- */
+.react-flow__attribution { display: none; }
+.react-flow__edge-path { stroke-linecap: round; }
+.react-flow__handle { opacity: 0; }
+.react-flow__controls {
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid oklch(88% 0.010 65);
+  box-shadow: 0 4px 12px -6px oklch(20% 0.018 50 / 0.12);
 }
-
-::-webkit-scrollbar-track {
-  background: rgba(8, 51, 68, 0.1);
-  border-radius: 4px;
+.react-flow__controls-button {
+  background: oklch(99.3% 0.005 85);
+  border-bottom: 1px solid oklch(88% 0.010 65);
+  width: 30px;
+  height: 30px;
 }
-
-::-webkit-scrollbar-thumb {
-  background: rgba(6, 182, 212, 0.2);
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(6, 182, 212, 0.5);
-}
-
-/* Glassmorphism Classes */
-.glass-panel {
-  background: rgba(8, 12, 24, 0.65);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(6, 182, 212, 0.1);
-}
-
-.glass-panel-hover {
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.glass-panel-hover:hover {
-  border-color: rgba(6, 182, 212, 0.25);
-  box-shadow: 0 0 20px rgba(6, 182, 212, 0.08);
-  background: rgba(8, 12, 24, 0.75);
-}
-
-.glow-text-cyan {
-  text-shadow: 0 0 10px rgba(6, 182, 212, 0.5);
-}
-
-.glow-border-cyan {
-  box-shadow: 0 0 10px rgba(6, 182, 212, 0.2);
-}
+.react-flow__controls-button svg { fill: oklch(38% 0.016 50); }
+.react-flow__controls-button:hover { background: oklch(94.4% 0.013 80); }

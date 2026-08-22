@@ -1,495 +1,415 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { api, Repository, TreeNode, FileAnalysis } from "@/lib/api";
-import { 
-  Folder, 
-  FileCode, 
-  Database, 
-  Search, 
-  Loader2, 
-  CheckCircle, 
-  XCircle, 
-  FileText, 
-  Compass, 
-  Settings, 
-  AlertTriangle,
-  Flame,
-  Binary
-} from "lucide-react";
+import { useEffect, useState } from "react";
+import { api, FileAnalysis, Repository, TreeNode } from "@/lib/api";
+import { PageHeader, EmptyState } from "@/components/page-header";
+import { cn, compactBytes } from "@/lib/utils";
+import { ChevronRight, Folder, Loader2, TriangleAlert } from "lucide-react";
 
 export default function RepositoryPage() {
   const [repoPath, setRepoPath] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  
+
+  const [history, setHistory] = useState<Repository[]>([]);
   const [activeRepo, setActiveRepo] = useState<Repository | null>(null);
   const [treeData, setTreeData] = useState<TreeNode | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileAnalysis, setFileAnalysis] = useState<FileAnalysis | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
-  const [history, setHistory] = useState<Repository[]>([]);
 
-  // Load existing repos on mount
   useEffect(() => {
-    async function loadIndex() {
+    (async () => {
       try {
         const list = await api.listRepositories();
         setHistory(list);
-        if (list.length > 0) {
-          // Select most recently ingested by default
-          selectRepo(list[list.length - 1]);
-        }
-      } catch (err) {
-        console.error("Failed to load repositories index:", err);
+        if (list.length) await selectRepo(list[list.length - 1]);
+      } catch {
+        /* surfaced by the empty state */
       }
-    }
-    loadIndex();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const selectRepo = async (repo: Repository) => {
+  async function selectRepo(repo: Repository) {
     setActiveRepo(repo);
     setSelectedFile(null);
     setFileAnalysis(null);
     try {
-      const tree = await api.getRepositoryTree(repo.id);
-      setTreeData(tree);
-    } catch (err) {
-      console.error("Failed to load repo tree:", err);
+      setTreeData(await api.getRepositoryTree(repo.id));
+    } catch {
+      setTreeData(null);
     }
-  };
+  }
 
-  const handleIngest = async (e: React.FormEvent) => {
+  async function handleIngest(e: React.FormEvent) {
     e.preventDefault();
     if (!repoPath.trim()) return;
-
-    setLoading(true);
+    setBusy(true);
     setError(null);
     setSelectedFile(null);
     setFileAnalysis(null);
-
     try {
-      const repo = await api.ingestRepository(repoPath);
+      const repo = await api.ingestRepository(repoPath.trim());
       setActiveRepo(repo);
-      
-      // Update history list
-      const list = await api.listRepositories();
-      setHistory(list);
-      
-      // Get tree
-      const tree = await api.getRepositoryTree(repo.id);
-      setTreeData(tree);
-    } catch (err: any) {
-      setError(err.message || "Failed to ingest repository. Verify that the path exists and is a directory.");
+      setHistory(await api.listRepositories());
+      setTreeData(await api.getRepositoryTree(repo.id));
+      setRepoPath("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ingestion failed. Check the path exists and is a directory.");
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
-  };
+  }
 
-  const handleFileSelect = async (filePath: string) => {
+  async function handleFileSelect(filePath: string) {
     if (!activeRepo) return;
     setSelectedFile(filePath);
     setLoadingFile(true);
     setFileAnalysis(null);
     try {
-      const analysis = await api.getFileAnalysis(activeRepo.id, filePath);
-      setFileAnalysis(analysis);
-    } catch (err) {
-      console.error("Failed to load file analysis details:", err);
+      setFileAnalysis(await api.getFileAnalysis(activeRepo.id, filePath));
+    } catch {
+      setFileAnalysis(null);
     } finally {
       setLoadingFile(false);
     }
-  };
+  }
+
+  const langs = Object.entries(activeRepo?.languages ?? {}).sort((a, b) => b[1] - a[1]);
+  const langTotal = langs.reduce((s, [, n]) => s + n, 0) || 1;
 
   return (
-    <div className="space-y-8">
-      {/* Page Title */}
-      <div className="pb-6 border-b border-cyan-500/10">
-        <span className="text-cyan-400 font-mono text-xs tracking-widest uppercase">Workspace Ingestion</span>
-        <h1 className="text-3xl font-extrabold tracking-wider font-mono text-white glow-text-cyan mt-1">
-          REPOSITORY RESEARCHER
-        </h1>
-        <p className="text-slate-400 font-mono text-sm mt-1">
-          Scan local code repositories to extract file systems and structural abstractions.
-        </p>
-      </div>
+    <div className="animate-fade">
+      <PageHeader
+        eyebrow="Stage 02 / Ingestion"
+        title="Repository survey"
+        lede="Point the scanner at a local directory. It walks the filesystem, classifies languages, finds configuration and test surfaces, then exposes every file for signature-level inspection."
+      />
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Left Column: Config, Status & Statistics (lg:col-span-5) */}
-        <div className="lg:col-span-5 space-y-6">
-          {/* Path Form */}
-          <div className="glass-panel p-6 rounded-xl space-y-4">
-            <h2 className="font-mono text-sm font-semibold text-white tracking-widest uppercase flex items-center gap-2">
-              <Database className="w-4 h-4 text-cyan-400" />
-              Configure Source Path
-            </h2>
-            
-            <form onSubmit={handleIngest} className="space-y-3">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={repoPath}
-                  onChange={(e) => setRepoPath(e.target.value)}
-                  placeholder="e.g. C:/Users/name/projects/my-repo"
-                  className="flex-1 px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500/50 font-mono"
-                  disabled={loading}
-                />
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="px-4 py-2 rounded-lg bg-cyan-500 text-black font-semibold font-mono text-sm hover:bg-cyan-400 active:bg-cyan-600 transition-all flex items-center gap-1.5 shrink-0"
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Ingesting
-                    </>
-                  ) : (
-                    "INGEST"
-                  )}
-                </button>
-              </div>
-              {error && (
-                <div className="text-xs text-rose-400 font-mono flex items-center gap-1 bg-rose-950/20 border border-rose-900/30 p-2.5 rounded-md">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{error}</span>
-                </div>
-              )}
-            </form>
-
-            {/* Ingestion History */}
-            {history.length > 0 && (
-              <div className="pt-2 border-t border-cyan-500/5">
-                <label className="text-[10px] font-mono text-slate-500 uppercase tracking-widest block mb-2">
-                  Previously Ingested
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {history.map((repo) => (
-                    <button
-                      key={repo.id}
-                      onClick={() => selectRepo(repo)}
-                      className={`text-xs font-mono px-3 py-1 rounded-full border transition-all ${
-                        activeRepo?.id === repo.id
-                          ? "border-cyan-400/50 bg-cyan-950/20 text-cyan-400"
-                          : "border-slate-800 bg-slate-950/40 text-slate-400 hover:border-slate-700 hover:text-slate-300"
-                      }`}
-                    >
-                      {repo.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Ingestion Details / Stats */}
-          {activeRepo && (
-            <div className="glass-panel p-6 rounded-xl space-y-6">
-              <div className="flex items-center justify-between border-b border-cyan-500/10 pb-4">
-                <h3 className="font-mono text-sm font-semibold text-white uppercase tracking-wider">
-                  Target Information
-                </h3>
-                <div className="flex items-center gap-1.5 text-xs font-mono">
-                  {activeRepo.status === "ready" ? (
-                    <span className="text-emerald-400 flex items-center gap-1 bg-emerald-950/10 border border-emerald-900/30 px-2 py-0.5 rounded">
-                      <CheckCircle className="w-3 h-3" /> READY
-                    </span>
-                  ) : activeRepo.status === "scanning" ? (
-                    <span className="text-cyan-400 flex items-center gap-1 bg-cyan-950/10 border border-cyan-900/30 px-2 py-0.5 rounded">
-                      <Loader2 className="w-3 h-3 animate-spin" /> SCANNING
-                    </span>
-                  ) : (
-                    <span className="text-rose-400 flex items-center gap-1 bg-rose-950/10 border border-rose-900/30 px-2 py-0.5 rounded">
-                      <XCircle className="w-3 h-3" /> FAILED
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Details List */}
-              <div className="space-y-4 font-mono text-xs">
-                <div className="flex justify-between border-b border-slate-900 pb-2">
-                  <span className="text-slate-500">Root Directory</span>
-                  <span className="text-slate-300 truncate max-w-[200px]" title={activeRepo.path}>
-                    {activeRepo.path}
-                  </span>
-                </div>
-                <div className="flex justify-between border-b border-slate-900 pb-2">
-                  <span className="text-slate-500">Total Indexed Files</span>
-                  <span className="text-slate-300">{activeRepo.file_count}</span>
-                </div>
-                
-                {/* Languages list */}
-                <div className="border-b border-slate-900 pb-2 space-y-1">
-                  <span className="text-slate-500">Language Assets</span>
-                  <div className="grid grid-cols-2 gap-2 mt-2 bg-slate-950/50 p-2.5 rounded-lg border border-slate-900">
-                    {Object.keys(activeRepo.languages).length === 0 ? (
-                      <span className="col-span-2 text-slate-600 text-center">None parsed</span>
-                    ) : (
-                      Object.entries(activeRepo.languages).map(([lang, count]) => (
-                        <div key={lang} className="flex justify-between pr-2">
-                          <span className="text-cyan-400/80">{lang}</span>
-                          <span className="text-slate-400">{count}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                {/* Configurations */}
-                <div className="border-b border-slate-900 pb-2 space-y-1">
-                  <span className="text-slate-500 flex items-center gap-1">
-                    <Settings className="w-3.5 h-3.5 text-cyan-500" />
-                    Configuration Maps
-                  </span>
-                  <div className="bg-slate-950/50 p-2.5 rounded-lg border border-slate-900 space-y-1 text-[11px] max-h-[120px] overflow-y-auto">
-                    {activeRepo.configuration_files.length === 0 ? (
-                      <span className="text-slate-600 block text-center">None discovered</span>
-                    ) : (
-                      activeRepo.configuration_files.map((file) => (
-                        <div 
-                          key={file} 
-                          className="flex items-center gap-1.5 text-slate-400 hover:text-cyan-300 cursor-pointer"
-                          onClick={() => handleFileSelect(file)}
-                        >
-                          <FileText className="w-3 h-3 text-cyan-400/60" />
-                          <span className="truncate">{file}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                {/* Test Directories */}
-                <div className="space-y-1">
-                  <span className="text-slate-500 flex items-center gap-1">
-                    <Compass className="w-3.5 h-3.5 text-cyan-500" />
-                    Test Suite Repositories
-                  </span>
-                  <div className="bg-slate-950/50 p-2.5 rounded-lg border border-slate-900 space-y-1 text-[11px] max-h-[100px] overflow-y-auto">
-                    {activeRepo.test_directories.length === 0 ? (
-                      <span className="text-slate-600 block text-center">None discovered</span>
-                    ) : (
-                      activeRepo.test_directories.map((dir) => (
-                        <div key={dir} className="flex items-center gap-1.5 text-slate-400">
-                          <Folder className="w-3 h-3 text-cyan-400/60" />
-                          <span className="truncate">{dir}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+      {/* Path bar: one wide input, one committed action */}
+      <form onSubmit={handleIngest} className="rounded-lg border border-rule bg-paper-raised p-5">
+        <label className="label" htmlFor="repo-path">
+          Source path
+        </label>
+        <div className="mt-2.5 flex flex-col gap-2.5 sm:flex-row">
+          <input
+            id="repo-path"
+            className="field flex-1 font-mono text-xs"
+            value={repoPath}
+            onChange={(e) => setRepoPath(e.target.value)}
+            placeholder="/Users/you/projects/payments-api"
+            disabled={busy}
+            spellCheck={false}
+          />
+          <button type="submit" disabled={busy || !repoPath.trim()} className="btn btn-primary sm:w-36">
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            {busy ? "Indexing" : "Ingest"}
+          </button>
         </div>
 
-        {/* Right Column: Code Tree & AST Inspector (lg:col-span-7) */}
-        <div className="lg:col-span-7 space-y-6">
+        {error && (
+          <p className="mt-3 flex items-start gap-2 rounded-sm bg-crimson-tint px-3 py-2 text-xs text-crimson">
+            <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            {error}
+          </p>
+        )}
+
+        {history.length > 0 && (
+          <div className="mt-5 border-t border-rule pt-4">
+            <div className="label">Previously indexed</div>
+            <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
+              {history.map((repo) => (
+                <button
+                  key={repo.id}
+                  type="button"
+                  onClick={() => selectRepo(repo)}
+                  className={cn(
+                    "font-mono text-xs underline-offset-4 transition-colors duration-150",
+                    activeRepo?.id === repo.id
+                      ? "text-clay-deep underline decoration-clay decoration-2"
+                      : "text-ink-mute hover:text-ink hover:underline",
+                  )}
+                >
+                  {repo.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </form>
+
+      {!activeRepo ? (
+        <div className="mt-10 plate">
+          <EmptyState
+            title="No survey on record"
+            body="Once a directory is ingested you get a language breakdown, the configuration surface, test directories and a browsable file tree."
+          />
+        </div>
+      ) : (
+        <>
+          {/* Survey readouts, inline row rather than a card grid */}
+          <section className="mt-12">
+            <div className="flex flex-wrap items-end justify-between gap-4 pb-5">
+              <div>
+                <div className="eyebrow">Survey record</div>
+                <h2 className="display mt-2 text-xl">{activeRepo.name}</h2>
+                <p className="mt-1 font-mono text-xs text-ink-mute">{activeRepo.path}</p>
+              </div>
+              <span
+                className={cn(
+                  "pill",
+                  activeRepo.status === "ready"
+                    ? "pill-done"
+                    : activeRepo.status === "scanning" || activeRepo.status === "analyzing"
+                      ? "pill-live"
+                      : "pill-fail",
+                )}
+              >
+                {activeRepo.status}
+              </span>
+            </div>
+
+            <div className="grid gap-x-10 gap-y-8 border-t border-rule pt-6 md:grid-cols-3">
+              <div>
+                <div className="label">Files indexed</div>
+                <div className="mt-1 font-display text-2xl font-extrabold tnum">{activeRepo.file_count}</div>
+              </div>
+              <div className="md:col-span-2">
+                <div className="label">Language distribution</div>
+                {langs.length === 0 ? (
+                  <p className="mt-2 text-sm text-ink-faint">Nothing parsed yet.</p>
+                ) : (
+                  <>
+                    <div className="mt-3 flex h-2 gap-px overflow-hidden rounded-full">
+                      {langs.slice(0, 6).map(([lang, n], i) => (
+                        <span
+                          key={lang}
+                          title={`${lang}: ${n}`}
+                          style={{
+                            width: `${(n / langTotal) * 100}%`,
+                            background: [
+                              "oklch(55% 0.155 42)",
+                              "oklch(53% 0.085 178)",
+                              "oklch(66% 0.135 76)",
+                              "oklch(48% 0.125 258)",
+                              "oklch(54% 0.014 55)",
+                              "oklch(70% 0.012 60)",
+                            ][i],
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <dl className="mt-4 grid grid-cols-2 gap-x-8 gap-y-1.5 sm:grid-cols-3">
+                      {langs.slice(0, 6).map(([lang, n]) => (
+                        <div key={lang} className="flex items-baseline justify-between gap-2 border-b border-rule pb-1">
+                          <dt className="font-mono text-xs text-ink-soft">{lang}</dt>
+                          <dd className="font-mono text-xs tnum text-ink-mute">{n}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-8 grid gap-8 border-t border-rule pt-6 md:grid-cols-2">
+              <div>
+                <div className="label">Configuration surface</div>
+                {activeRepo.configuration_files.length === 0 ? (
+                  <p className="mt-2 text-sm text-ink-faint">None discovered.</p>
+                ) : (
+                  <ul className="mt-2.5 max-h-40 space-y-1 overflow-y-auto pr-2">
+                    {activeRepo.configuration_files.map((file) => (
+                      <li key={file}>
+                        <button
+                          onClick={() => handleFileSelect(file)}
+                          className="w-full truncate text-left font-mono text-xs text-ink-soft underline-offset-4 transition-colors duration-150 hover:text-clay-deep hover:underline"
+                        >
+                          {file}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div>
+                <div className="label">Test directories</div>
+                {activeRepo.test_directories.length === 0 ? (
+                  <p className="mt-2 text-sm text-ink-faint">None discovered.</p>
+                ) : (
+                  <ul className="mt-2.5 flex flex-wrap gap-2">
+                    {activeRepo.test_directories.map((dir) => (
+                      <li key={dir} className="tag">
+                        {dir}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Tree + inspector */}
           {treeData && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-h-[500px]">
-              {/* Directory Tree Panel */}
-              <div className="glass-panel p-6 rounded-xl flex flex-col h-[500px]">
-                <h3 className="font-mono text-sm font-semibold text-white uppercase tracking-wider border-b border-cyan-500/10 pb-3 mb-4 flex items-center gap-1.5">
-                  <Folder className="w-4 h-4 text-cyan-400" />
-                  Filesystem Inquest
-                </h3>
-                
-                <div className="flex-1 overflow-y-auto space-y-1 pr-2">
-                  <FileTreeNodeView 
-                    node={treeData} 
-                    onFileSelect={handleFileSelect} 
-                    selectedFilePath={selectedFile} 
-                  />
+            <section className="mt-14 grid gap-6 lg:grid-cols-[0.85fr_1.15fr]">
+              <div className="flex h-[520px] flex-col rounded-lg border border-rule bg-paper-raised">
+                <header className="flex items-center gap-2 border-b border-rule px-5 py-3.5">
+                  <Folder className="h-3.5 w-3.5 text-ink-mute" />
+                  <span className="label">Filesystem</span>
+                </header>
+                <div className="flex-1 overflow-auto p-3">
+                  <FileTree node={treeData} onSelect={handleFileSelect} selected={selectedFile} depth={0} />
                 </div>
               </div>
 
-              {/* AST Code Inspector Panel */}
-              <div className="glass-panel p-6 rounded-xl flex flex-col h-[500px] bg-slate-950/45">
-                <h3 className="font-mono text-sm font-semibold text-white uppercase tracking-wider border-b border-cyan-500/10 pb-3 mb-4 flex items-center gap-1.5">
-                  <Binary className="w-4 h-4 text-cyan-400" />
-                  Abstraction Inspector
-                </h3>
+              <div className="flex h-[520px] flex-col rounded-lg border border-rule bg-paper-raised">
+                <header className="flex items-center justify-between gap-3 border-b border-rule px-5 py-3.5">
+                  <span className="label">Signature inspector</span>
+                  {selectedFile && (
+                    <span className="truncate font-mono text-xs text-ink-mute" title={selectedFile}>
+                      {selectedFile}
+                    </span>
+                  )}
+                </header>
 
-                <div className="flex-1 overflow-y-auto pr-2">
+                <div className="flex-1 overflow-auto">
                   {loadingFile ? (
-                    <div className="h-full flex flex-col items-center justify-center text-slate-500 font-mono text-xs gap-2">
-                      <Loader2 className="w-5 h-5 animate-spin text-cyan-400" />
-                      Analyzing code signatures...
+                    <div className="space-y-3 p-6">
+                      <div className="skeleton h-4 w-1/3" />
+                      <div className="skeleton h-3 w-2/3" />
+                      <div className="skeleton h-3 w-1/2" />
+                      <div className="skeleton h-24 w-full" />
                     </div>
                   ) : selectedFile && fileAnalysis ? (
-                    <div className="space-y-5 font-mono text-xs">
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase">Inspecting Asset</span>
-                        <span className="text-cyan-400 break-all font-semibold">{selectedFile}</span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-4 border-y border-slate-900 py-3 my-2">
+                    <div className="p-6">
+                      <div className="flex flex-wrap gap-x-10 gap-y-4 border-b border-rule pb-5">
                         <div>
-                          <span className="text-[10px] text-slate-500 block">LINES OF CODE</span>
-                          <span className="text-lg font-bold text-slate-300">{fileAnalysis.lines_of_code}</span>
+                          <div className="label">Lines of code</div>
+                          <div className="mt-1 font-display text-xl font-bold tnum">{fileAnalysis.lines_of_code}</div>
                         </div>
                         {fileAnalysis.entry_point_score > 0 && (
                           <div>
-                            <span className="text-[10px] text-slate-500 block flex items-center gap-0.5">
-                              <Flame className="w-3 h-3 text-cyan-500" />
-                              ENTRY SCORE
-                            </span>
-                            <span className="text-lg font-bold text-cyan-400">
-                              {fileAnalysis.entry_point_score} pts
-                            </span>
+                            <div className="label">Entry point score</div>
+                            <div className="mt-1 font-display text-xl font-bold tnum text-clay-deep">
+                              {fileAnalysis.entry_point_score}
+                            </div>
                           </div>
                         )}
                       </div>
 
-                      {/* Imports list */}
-                      <div className="space-y-2">
-                        <h4 className="text-slate-400 border-b border-slate-900 pb-1 flex justify-between">
-                          <span>Imports</span>
-                          <span className="text-[10px] text-slate-600">{fileAnalysis.imports.length} detected</span>
-                        </h4>
-                        <div className="bg-slate-900/60 p-2.5 rounded-lg border border-slate-900/80 max-h-[100px] overflow-y-auto space-y-1">
-                          {fileAnalysis.imports.length === 0 ? (
-                            <span className="text-slate-600 block text-center italic">No imports found</span>
-                          ) : (
-                            fileAnalysis.imports.map((imp, idx) => (
-                              <div key={idx} className="text-slate-300 truncate text-[10px]" title={imp}>
-                                {imp}
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Classes list */}
-                      <div className="space-y-2">
-                        <h4 className="text-slate-400 border-b border-slate-900 pb-1 flex justify-between">
-                          <span>Classes</span>
-                          <span className="text-[10px] text-slate-600">{fileAnalysis.classes.length} detected</span>
-                        </h4>
-                        <div className="bg-slate-900/60 p-2.5 rounded-lg border border-slate-900/80 max-h-[100px] overflow-y-auto space-y-1">
-                          {fileAnalysis.classes.length === 0 ? (
-                            <span className="text-slate-600 block text-center italic">No classes found</span>
-                          ) : (
-                            fileAnalysis.classes.map((cls, idx) => (
-                              <div key={idx} className="text-cyan-400/80 truncate font-semibold">
-                                class {cls}
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Functions list */}
-                      <div className="space-y-2">
-                        <h4 className="text-slate-400 border-b border-slate-900 pb-1 flex justify-between">
-                          <span>Functions</span>
-                          <span className="text-[10px] text-slate-600">{fileAnalysis.functions.length} detected</span>
-                        </h4>
-                        <div className="bg-slate-900/60 p-2.5 rounded-lg border border-slate-900/80 max-h-[120px] overflow-y-auto space-y-1">
-                          {fileAnalysis.functions.length === 0 ? (
-                            <span className="text-slate-600 block text-center italic">No functions found</span>
-                          ) : (
-                            fileAnalysis.functions.map((func, idx) => (
-                              <div key={idx} className="text-emerald-400/80 truncate">
-                                def {func}()
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Exports (for JS/TS) */}
+                      <SignatureList title="Imports" items={fileAnalysis.imports} mono />
+                      <SignatureList title="Classes" items={fileAnalysis.classes} prefix="class " accent="lapis" />
+                      <SignatureList title="Functions" items={fileAnalysis.functions} suffix="()" accent="patina" />
                       {fileAnalysis.exports.length > 0 && (
-                        <div className="space-y-2">
-                          <h4 className="text-slate-400 border-b border-slate-900 pb-1 flex justify-between">
-                            <span>Exports</span>
-                            <span className="text-[10px] text-slate-600">{fileAnalysis.exports.length} detected</span>
-                          </h4>
-                          <div className="bg-slate-900/60 p-2.5 rounded-lg border border-slate-900/80 max-h-[100px] overflow-y-auto space-y-1">
-                            {fileAnalysis.exports.map((exp, idx) => (
-                              <div key={idx} className="text-cyan-300 truncate">
-                                export {exp}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
+                        <SignatureList title="Exports" items={fileAnalysis.exports} prefix="export " accent="clay" />
                       )}
-
                     </div>
                   ) : (
-                    <div className="h-full flex flex-col items-center justify-center text-slate-500 font-mono text-xs text-center p-4">
-                      No code asset selected.
-                      <span className="block text-[10px] text-slate-600 mt-2">
-                        Expand the filesystem tree and select a supported script (Python, JS, TS) to audit its elements.
-                      </span>
-                    </div>
+                    <EmptyState
+                      title="No asset selected"
+                      body="Open the tree and pick a Python, JavaScript or TypeScript file to read its imports, classes, functions and exports."
+                    />
                   )}
                 </div>
               </div>
-            </div>
+            </section>
           )}
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }
 
-interface TreeViewProps {
-  node: TreeNode;
-  onFileSelect: (path: string) => void;
-  selectedFilePath: string | null;
+function SignatureList({
+  title,
+  items,
+  prefix = "",
+  suffix = "",
+  accent,
+  mono,
+}: {
+  title: string;
+  items: string[];
+  prefix?: string;
+  suffix?: string;
+  accent?: "clay" | "patina" | "lapis";
+  mono?: boolean;
+}) {
+  const tone =
+    accent === "clay" ? "text-clay-deep" : accent === "patina" ? "text-patina-deep" : accent === "lapis" ? "text-lapis" : "text-ink-soft";
+  return (
+    <div className="mt-6">
+      <div className="flex items-baseline justify-between border-b border-rule pb-1.5">
+        <span className="label">{title}</span>
+        <span className="font-mono text-2xs tnum text-ink-faint">{items.length}</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="mt-2 text-xs text-ink-faint">None found.</p>
+      ) : (
+        <ul className="mt-2 max-h-32 space-y-0.5 overflow-y-auto pr-2">
+          {items.map((item, i) => (
+            <li key={`${item}-${i}`} className={cn("truncate font-mono text-xs", mono ? "text-ink-soft" : tone)} title={item}>
+              {prefix}
+              {item}
+              {suffix}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
-function FileTreeNodeView({ node, onFileSelect, selectedFilePath }: TreeViewProps) {
-  const [expanded, setExpanded] = useState(node.name === "root" || node.name === "/" || node.name === "");
+function FileTree({
+  node,
+  onSelect,
+  selected,
+  depth,
+}: {
+  node: TreeNode;
+  onSelect: (path: string) => void;
+  selected: string | null;
+  depth: number;
+}) {
+  const [open, setOpen] = useState(depth < 1);
 
   if (node.is_dir) {
     return (
-      <div className="pl-2">
-        <div 
-          onClick={() => setExpanded(!expanded)} 
-          className="flex items-center gap-1.5 py-1 px-1.5 rounded hover:bg-cyan-500/5 cursor-pointer text-slate-300 select-none text-xs font-mono transition-all"
+      <div>
+        <button
+          onClick={() => setOpen((o) => !o)}
+          className="flex w-full items-center gap-1.5 rounded-xs px-1.5 py-1 text-left transition-colors duration-150 hover:bg-paper-sunk"
         >
-          <span className="text-[8px] text-slate-600 w-2.5 text-center">
-            {expanded ? "▼" : "▶"}
-          </span>
-          <Folder className="w-3.5 h-3.5 text-cyan-400/80 shrink-0" />
-          <span className="truncate">{node.name || "root"}</span>
-        </div>
-        {expanded && node.children && (
-          <div className="border-l border-cyan-500/10 ml-2.5 mt-0.5 space-y-0.5">
-            {node.children.map((child, idx) => (
-              <FileTreeNodeView 
-                key={idx} 
-                node={child} 
-                onFileSelect={onFileSelect} 
-                selectedFilePath={selectedFilePath} 
-              />
+          <ChevronRight
+            className={cn("h-3 w-3 shrink-0 text-ink-faint transition-transform duration-200 ease-out-quart", open && "rotate-90")}
+          />
+          <span className="truncate font-mono text-xs font-medium text-ink-soft">{node.name || "root"}</span>
+        </button>
+        {open && node.children && (
+          <div className="ml-[9px] border-l border-rule pl-2">
+            {node.children.map((child, i) => (
+              <FileTree key={`${child.path}-${i}`} node={child} onSelect={onSelect} selected={selected} depth={depth + 1} />
             ))}
           </div>
         )}
       </div>
     );
-  } else {
-    const isSelected = selectedFilePath === node.path;
-    return (
-      <div 
-        onClick={() => onFileSelect(node.path)}
-        className={`flex items-center gap-2 py-1 px-3 rounded cursor-pointer select-none text-xs font-mono ml-4 truncate border-l transition-all ${
-          isSelected 
-            ? "bg-cyan-500/15 text-cyan-400 border-cyan-400/60 font-semibold" 
-            : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/20 border-transparent"
-        }`}
-      >
-        <FileCode className={`w-3.5 h-3.5 shrink-0 ${isSelected ? "text-cyan-400" : "text-slate-500"}`} />
-        <span className="truncate flex-1">{node.name}</span>
-        {node.size > 0 && (
-          <span className="text-[9px] text-slate-600 shrink-0 font-sans">
-            {Math.round(node.size / 102.4) / 10} KB
-          </span>
-        )}
-      </div>
-    );
   }
+
+  const isSelected = selected === node.path;
+  return (
+    <button
+      onClick={() => onSelect(node.path)}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-xs px-1.5 py-1 pl-[18px] text-left transition-colors duration-150",
+        isSelected ? "bg-clay-tint" : "hover:bg-paper-sunk",
+      )}
+    >
+      <span className={cn("flex-1 truncate font-mono text-xs", isSelected ? "font-medium text-clay-deep" : "text-ink-mute")}>
+        {node.name}
+      </span>
+      {node.size > 0 && <span className="shrink-0 font-mono text-[10px] tnum text-ink-faint">{compactBytes(node.size)}</span>}
+    </button>
+  );
 }

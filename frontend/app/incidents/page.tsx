@@ -1,437 +1,358 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
-import { api, Repository } from "@/lib/api";
-import { 
-  AlertTriangle, 
-  Send, 
-  Cpu, 
-  FileText, 
-  Activity, 
-  CheckCircle,
-  HelpCircle,
-  Clock,
-  Layers,
-  ArrowRight,
-  ShieldCheck,
-  ShieldX,
-  RefreshCw,
-  Terminal,
-  BookOpen,
-  Eye,
-  Check,
-  X
-} from "lucide-react";
-
-interface Incident {
-  id: number;
-  repository_id: number;
-  title: string;
-  description: string;
-  logs?: string;
-  stack_trace?: string;
-  test_output?: string;
-  status: "open" | "investigating" | "resolved" | "failed";
-  workflow_status: "IDLE" | "ANALYZING" | "RESEARCHING" | "DEBUGGING" | "TESTING" | "AWAITING_APPROVAL" | "COMPLETED" | "FAILED";
-  affected_components: string[];
-  architecture_context: Record<string, any>;
-  dependencies: Array<{ source_file: string; target_file: string; type: string }>;
-  evidence_collected: Array<{ evidence_id: string; source_type: string; content: string }>;
-  research_questions: string[];
-  hypotheses: Array<{
-    hypothesis_id: str;
-    description: string;
-    supporting_evidence: string[];
-    contradicting_evidence: string[];
-    confidence: number;
-    verification_step: string;
-  }>;
-  root_cause_state?: "VERIFIED" | "HIGH_CONFIDENCE" | "INSUFFICIENT_EVIDENCE" | "REJECTED";
-  root_cause_summary?: string;
-  fix_plan?: {
-    affected_files: string[];
-    proposed_changes: string[];
-    reason: string;
-    expected_behavior: string;
-    regression_risks: string[];
-    tests_required: string[];
-  };
-  fix_plan_status: "DRAFT" | "AWAITING_APPROVAL" | "APPROVED" | "REJECTED";
-  test_results?: {
-    status: "PASS" | "FAIL" | "UNSTABLE" | "NOT_RUN";
-    stdout: string;
-    stderr: string;
-    detected_regressions: string[];
-    suggested_missing_tests: string[];
-  };
-  resolution_summary?: string;
-  created_at: string;
-}
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, Incident, Repository } from "@/lib/api";
+import { PageHeader, RepoPicker, EmptyState } from "@/components/page-header";
+import { Dot } from "@/components/ui/status-pill";
+import { cn, clockTime, pct } from "@/lib/utils";
+import { Check, Play, Send, X } from "lucide-react";
 
 interface LogEvent {
   event: string;
-  status: string;
-  message: string;
+  status?: string;
+  message?: string;
   timestamp: string;
 }
+
+const SSE_EVENTS = [
+  "CONNECTED", "AGENT_STARTED", "AGENT_COMPLETED", "AGENT_FAILED",
+  "EVIDENCE_ADDED", "RESEARCH_REQUIRED", "HYPOTHESIS_CREATED",
+  "HYPOTHESIS_REJECTED", "ROOT_CAUSE_FOUND", "FIX_AWAITING_APPROVAL",
+  "TEST_STARTED", "TEST_COMPLETED",
+];
+
+const LIFECYCLE = ["ANALYZING", "RESEARCHING", "DEBUGGING", "AWAITING_APPROVAL", "TESTING", "COMPLETED"] as const;
 
 export default function IncidentCenter() {
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [selectedRepoId, setSelectedRepoId] = useState<number | null>(null);
-  
   const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [selectedIncidentId, setSelectedIncidentId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  
-  // Submit Form State
-  const [title, setTitle] = useState("Stripe webhook verification crash");
-  const [description, setDescription] = useState("Webhook route returns 500 when receiving event triggers from Stripe test suite. Cannot process payments.");
-  const [logs, setLogs] = useState("stripe.error.SignatureVerificationError: Invalid signature\n  at webhook verification check in payment_service.py");
-  const [stackTrace, setStackTrace] = useState("Traceback (most recent call last):\n  File \"app/main.py\", line 124, in verify_event\n    stripe.Webhook.construct_event(payload, sig, secret)\nstripe.error.SignatureVerificationError: Invalid signature");
-  const [testOutput, setTestOutput] = useState("FAILED tests/test_payment.py::test_stripe_webhook_flow - Exception raised");
-  
   const [submitting, setSubmitting] = useState(false);
-  const [workflowEvents, setWorkflowEvents] = useState<LogEvent[]>([]);
-  
-  const eventSourceRef = useRef<EventSource | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [events, setEvents] = useState<LogEvent[]>([]);
+  const esRef = useRef<EventSource | null>(null);
+
+  const [form, setForm] = useState({
+    title: "",
+    description: "",
+    logs: "",
+    stack_trace: "",
+    test_output: "",
+  });
+
+  const loadIncidents = useCallback(async () => {
+    try {
+      const list = await api.listIncidents();
+      setIncidents(list);
+      setSelectedId((current) => current ?? (list.length ? list[list.length - 1].id : null));
+    } catch {
+      /* empty state handles it */
+    }
+  }, []);
 
   useEffect(() => {
-    async function loadInitial() {
+    (async () => {
       try {
         const repos = await api.listRepositories();
         setRepositories(repos);
-        if (repos.length > 0) {
-          setSelectedRepoId(repos[repos.length - 1].id);
-        }
-        await loadIncidents();
-      } catch (err) {
-        console.error("Failed to load initial data:", err);
-      } finally {
-        setLoading(false);
+        if (repos.length) setSelectedRepoId(repos[repos.length - 1].id);
+      } catch {
+        /* noop */
       }
-    }
-    loadInitial();
-  }, []);
+      await loadIncidents();
+      setLoading(false);
+    })();
+  }, [loadIncidents]);
 
-  async function loadIncidents() {
-    try {
-      const list = await fetch("http://127.0.0.1:8000/incidents").then(r => r.json() as Promise<Incident[]>);
-      setIncidents(list);
-      if (list.length > 0 && selectedIncidentId === null) {
-        setSelectedIncidentId(list[list.length - 1].id);
-      }
-    } catch (err) {
-      console.error("Failed to load incidents:", err);
-    }
-  }
+  const selected = incidents.find((i) => i.id === selectedId) ?? null;
 
-  const selectedIncident = incidents.find(i => i.id === selectedIncidentId);
-
-  // Subscribe to SSE stream when selection changes or is running
+  // SSE stream, scoped to the selected incident.
   useEffect(() => {
-    if (selectedIncidentId === null) return;
-    
-    // Close existing
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-      eventSourceRef.current = null;
-    }
-    setWorkflowEvents([]);
+    if (selectedId === null) return;
+    esRef.current?.close();
+    setEvents([]);
 
-    // Open connection
-    const es = new EventSource(`http://127.0.0.1:8000/workflows/${selectedIncidentId}/stream`);
-    eventSourceRef.current = es;
+    const es = new EventSource(api.workflowStreamUrl(selectedId));
+    esRef.current = es;
 
-    const handleEvent = (event_type: string, dataStr: string) => {
+    const push = (type: string, raw: string) => {
       try {
-        const data = JSON.parse(dataStr);
-        setWorkflowEvents(prev => [
-          ...prev, 
-          {
-            event: event_type,
-            status: data.status,
-            message: data.message,
-            timestamp: new Date().toLocaleTimeString()
-          }
+        const data = JSON.parse(raw) as { status?: string; message?: string };
+        setEvents((prev) => [
+          ...prev.slice(-80),
+          { event: type, status: data.status, message: data.message, timestamp: new Date().toLocaleTimeString() },
         ]);
-      } catch (err) {
-        console.error("Failed parsing SSE event:", err);
+      } catch {
+        /* ignore malformed frames */
       }
     };
 
-    // Bind listener events
-    const eventTypes = [
-      "CONNECTED", "AGENT_STARTED", "AGENT_COMPLETED", "AGENT_FAILED",
-      "EVIDENCE_ADDED", "RESEARCH_REQUIRED", "HYPOTHESIS_CREATED",
-      "HYPOTHESIS_REJECTED", "ROOT_CAUSE_FOUND", "FIX_AWAITING_APPROVAL",
-      "TEST_STARTED", "TEST_COMPLETED"
-    ];
-    eventTypes.forEach(et => {
-      es.addEventListener(et, (e) => handleEvent(et, e.data));
+    const handlers = SSE_EVENTS.map((type) => {
+      const fn = (e: MessageEvent) => push(type, e.data);
+      es.addEventListener(type, fn as EventListener);
+      return { type, fn };
     });
 
-    es.onerror = () => {
-      logger.warning("SSE Stream closed or disconnected.");
-    };
+    // A closed stream is normal once a workflow finishes: do not shout about it.
+    es.onerror = () => es.close();
 
     return () => {
+      handlers.forEach(({ type, fn }) => es.removeEventListener(type, fn as EventListener));
       es.close();
     };
-  }, [selectedIncidentId]);
+  }, [selectedId]);
 
-  // General Status Polling
+  const running = incidents.some((i) => i.status === "investigating" || i.workflow_status === "TESTING");
   useEffect(() => {
-    const isRunning = incidents.some(i => i.status === "investigating" || i.workflow_status === "TESTING");
-    let interval: NodeJS.Timeout;
-    if (isRunning) {
-      interval = setInterval(async () => {
-        try {
-          const list = await fetch("http://127.0.0.1:8000/incidents").then(r => r.json() as Promise<Incident[]>);
-          setIncidents(list);
-        } catch (err) {
-          console.error("Incident polling error:", err);
-        }
-      }, 1000);
-    }
-    return () => clearInterval(interval);
-  }, [incidents]);
+    if (!running) return;
+    const id = setInterval(loadIncidents, 1200);
+    return () => clearInterval(id);
+  }, [running, loadIncidents]);
+
+  const stage = useMemo(() => {
+    if (!selected) return -1;
+    const i = LIFECYCLE.indexOf(selected.workflow_status as (typeof LIFECYCLE)[number]);
+    return selected.workflow_status === "IDLE" ? -1 : i;
+  }, [selected]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (selectedRepoId === null) return;
+    if (selectedRepoId === null || !form.title.trim()) return;
     setSubmitting(true);
     try {
-      const res = await fetch("http://127.0.0.1:8000/incidents", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          repository_id: selectedRepoId,
-          title,
-          description,
-          logs,
-          stack_trace: stackTrace,
-          test_output: testOutput
-        })
-      }).then(r => r.json() as Promise<Incident>);
-      
-      setTitle("");
-      setDescription("");
-      setLogs("");
-      setStackTrace("");
-      setTestOutput("");
-      
+      const created = await api.createIncident({ repository_id: selectedRepoId, ...form });
+      setForm({ title: "", description: "", logs: "", stack_trace: "", test_output: "" });
+      setFormOpen(false);
       await loadIncidents();
-      setSelectedIncidentId(res.id);
-    } catch (err) {
-      console.error("Failed to submit incident:", err);
+      setSelectedId(created.id);
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function triggerInvestigation(id: number) {
-    setWorkflowEvents([]);
-    try {
-      await fetch(`http://127.0.0.1:8000/incidents/${id}/investigate`, { method: "POST" });
-      await loadIncidents();
-    } catch (err) {
-      console.error("Failed to start investigation:", err);
-    }
-  }
-
-  async function approveFix(id: number) {
-    try {
-      await fetch(`http://127.0.0.1:8000/incidents/${id}/approve-fix`, { method: "POST" });
-      await loadIncidents();
-    } catch (err) {
-      console.error("Failed to approve fix:", err);
-    }
-  }
-
-  async function rejectFix(id: number) {
-    try {
-      await fetch(`http://127.0.0.1:8000/incidents/${id}/reject-fix`, { method: "POST" });
-      await loadIncidents();
-    } catch (err) {
-      console.error("Failed to reject fix:", err);
-    }
-  }
-
   return (
-    <div className="space-y-8 animate-fade-in pr-2 h-[calc(100vh-4rem)] flex flex-col overflow-y-auto">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-cyan-500/10 shrink-0">
-        <div>
-          <span className="text-cyan-400 font-mono text-xs tracking-widest uppercase">Telemetry Control Center</span>
-          <h1 className="text-3xl font-extrabold tracking-wider font-mono text-white glow-text-cyan mt-0.5">Incident Center</h1>
-        </div>
+    <div className="animate-fade">
+      <PageHeader
+        eyebrow="Stage 06 / Repair"
+        title="Incident centre"
+        lede="Every failure runs the same route: context, research, hypotheses, a proven root cause, then a fix plan no agent may apply without a human saying yes."
+        actions={
+          <>
+            <RepoPicker repositories={repositories} value={selectedRepoId} onChange={setSelectedRepoId} />
+            <button onClick={() => setFormOpen((o) => !o)} className="btn btn-primary btn-sm">
+              {formOpen ? "Close report" : "Report failure"}
+            </button>
+          </>
+        }
+      />
 
-        <div className="flex items-center gap-3">
-          <select 
-            value={selectedRepoId || ""} 
-            onChange={(e) => setSelectedRepoId(Number(e.target.value))}
-            className="bg-slate-950/80 border border-cyan-500/30 text-white font-mono text-xs rounded-lg px-3 py-2 outline-none focus:border-cyan-400 focus:glow-border-cyan"
-          >
-            {repositories.map((repo) => (
-              <option key={repo.id} value={repo.id}>
-                {repo.name}
-              </option>
-            ))}
-          </select>
+      {/* Report form: inline and progressive, not a modal */}
+      <div
+        className="grid overflow-hidden transition-[grid-template-rows] duration-300 ease-out-quart"
+        style={{ gridTemplateRows: formOpen ? "1fr" : "0fr" }}
+      >
+        <div className="min-h-0">
+          <form onSubmit={handleSubmit} className="mb-10 rounded-lg border border-rule bg-paper-raised p-6">
+            <div className="grid gap-5 md:grid-cols-2">
+              <label className="block md:col-span-2">
+                <span className="label">Title</span>
+                <input
+                  className="field mt-2"
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  placeholder="Stripe webhook verification returns 500"
+                  required
+                />
+              </label>
+              <label className="block md:col-span-2">
+                <span className="label">What happens</span>
+                <textarea
+                  className="field-area mt-2 h-20"
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  placeholder="Webhook route rejects every event from the test suite. Payments never settle."
+                  required
+                />
+              </label>
+              <label className="block">
+                <span className="label">Logs</span>
+                <textarea
+                  className="field-area mt-2 h-28"
+                  value={form.logs}
+                  onChange={(e) => setForm({ ...form, logs: e.target.value })}
+                  placeholder="SignatureVerificationError: Invalid signature"
+                />
+              </label>
+              <label className="block">
+                <span className="label">Stack trace</span>
+                <textarea
+                  className="field-area mt-2 h-28"
+                  value={form.stack_trace}
+                  onChange={(e) => setForm({ ...form, stack_trace: e.target.value })}
+                  placeholder='File "app/main.py", line 124, in verify_event'
+                />
+              </label>
+              <label className="block md:col-span-2">
+                <span className="label">Test output</span>
+                <textarea
+                  className="field-area mt-2 h-16"
+                  value={form.test_output}
+                  onChange={(e) => setForm({ ...form, test_output: e.target.value })}
+                  placeholder="FAILED tests/test_payment.py::test_stripe_webhook_flow"
+                />
+              </label>
+            </div>
+            <div className="mt-6 flex items-center justify-between gap-4 border-t border-rule pt-5">
+              <p className="text-xs text-ink-mute">Nothing is written to your repository. Fixes stay proposals until approved.</p>
+              <button type="submit" disabled={submitting || selectedRepoId === null} className="btn btn-ink">
+                <Send className="h-3.5 w-3.5" />
+                {submitting ? "Filing" : "File incident"}
+              </button>
+            </div>
+          </form>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-8 flex-1 min-h-0">
-        {/* Left col: Submit form & telemetry feed list */}
-        <div className="space-y-6 flex flex-col min-h-0 overflow-y-auto lg:h-[calc(100vh-10rem)]">
-          {/* Submit form */}
-          <form onSubmit={handleSubmit} className="glass-panel p-4 rounded-xl border-cyan-500/10 space-y-3 shrink-0">
-            <h3 className="font-mono text-sm text-white font-semibold flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-500" />
-              <span>Report Runtime Failure</span>
-            </h3>
-
-            <div className="space-y-2 font-mono text-[10px]">
-              <div>
-                <input
-                  type="text"
-                  placeholder="Incident Title..."
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-900 text-white rounded px-2.5 py-1.5 outline-none focus:border-cyan-500/40"
-                  required
-                />
-              </div>
-              <div>
-                <textarea
-                  placeholder="Bug description..."
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-900 text-white rounded px-2.5 py-1.5 outline-none focus:border-cyan-500/40 h-16"
-                  required
-                />
-              </div>
-              <div>
-                <textarea
-                  placeholder="Logs..."
-                  value={logs}
-                  onChange={(e) => setLogs(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-900 text-white rounded px-2.5 py-1.5 outline-none focus:border-cyan-500/40 h-16"
-                />
-              </div>
+      <div className="grid gap-8 lg:grid-cols-[300px_1fr]">
+        {/* Incident ledger */}
+        <aside>
+          <div className="label pb-3">Feed</div>
+          {loading ? (
+            <div className="space-y-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="skeleton h-16 w-full rounded-md" />
+              ))}
             </div>
+          ) : incidents.length === 0 ? (
+            <p className="border-t border-rule pt-4 text-sm text-ink-faint">Nothing reported yet.</p>
+          ) : (
+            <ul className="border-t border-rule">
+              {incidents
+                .slice()
+                .reverse()
+                .map((inc) => {
+                  const active = inc.id === selectedId;
+                  return (
+                    <li key={inc.id} className="border-b border-rule">
+                      <button
+                        onClick={() => setSelectedId(inc.id)}
+                        className={cn(
+                          "w-full px-3 py-3.5 text-left transition-colors duration-150",
+                          active ? "bg-paper-sunk" : "hover:bg-paper-sunk/60",
+                        )}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <span className="mt-1.5">
+                            <Dot
+                              tone={
+                                inc.status === "resolved"
+                                  ? "patina"
+                                  : inc.status === "failed"
+                                    ? "crimson"
+                                    : inc.status === "investigating"
+                                      ? "clay"
+                                      : "mute"
+                              }
+                              live={inc.status === "investigating"}
+                            />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className={cn("block truncate text-sm", active ? "font-semibold text-ink" : "text-ink-soft")}>
+                              {inc.title}
+                            </span>
+                            <span className="mt-1 flex items-center gap-2 font-mono text-2xs text-ink-faint">
+                              <span>#{inc.id}</span>
+                              <span>{clockTime(inc.created_at)}</span>
+                              <span className="truncate uppercase tracking-[0.08em]">{inc.workflow_status}</span>
+                            </span>
+                          </span>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+            </ul>
+          )}
+        </aside>
 
-            <button
-              type="submit"
-              disabled={submitting || selectedRepoId === null}
-              className="w-full flex items-center justify-center gap-1.5 bg-cyan-950/40 hover:bg-cyan-900/60 border border-cyan-500/30 text-cyan-400 font-mono text-[10px] py-2 rounded transition-all disabled:opacity-50"
-            >
-              <Send className="w-3 h-3" />
-              {submitting ? "SUBMITTING..." : "SUBMIT INCIDENT"}
-            </button>
-          </form>
-
-          {/* Telemetry list */}
-          <div className="glass-panel p-4 rounded-xl border border-cyan-500/10 flex-1 flex flex-col min-h-0 overflow-y-auto">
-            <h3 className="font-mono text-sm text-white font-semibold flex items-center gap-2 pb-3 border-b border-cyan-500/5 shrink-0">
-              <FileText className="w-4 h-4 text-cyan-400" />
-              <span>Telemetry Feed</span>
-            </h3>
-            <div className="flex-1 overflow-y-auto space-y-3 mt-3 pr-1">
-              {incidents.length === 0 ? (
-                <div className="text-center py-8 text-slate-500 font-mono text-xs">
-                  No telemetry logged.
-                </div>
-              ) : (
-                incidents.map((inc) => (
-                  <div
-                    key={inc.id}
-                    onClick={() => setSelectedIncidentId(inc.id)}
-                    className={`p-3 rounded-lg border font-mono text-xs cursor-pointer transition-all ${
-                      selectedIncidentId === inc.id
-                        ? "bg-cyan-950/10 border-cyan-500/40 text-white glow-border-cyan"
-                        : "bg-slate-950/20 border-slate-900 text-slate-400 hover:border-slate-800"
-                    }`}
-                  >
-                    <div className="flex justify-between items-start">
-                      <span className="font-semibold truncate max-w-[90px]">{inc.title}</span>
-                      <span className={`text-[8px] font-semibold px-1 py-0.5 rounded uppercase ${
-                        inc.status === "resolved" ? "bg-emerald-500/5 border border-emerald-500/20 text-emerald-400" :
-                        inc.status === "investigating" ? "bg-cyan-500/5 border border-cyan-500/20 text-cyan-400 animate-pulse" :
-                        inc.status === "failed" ? "bg-rose-500/5 border border-rose-500/20 text-rose-400" :
-                        "bg-slate-900 border border-slate-800 text-slate-500"
-                      }`}>
-                        {inc.status}
-                      </span>
-                    </div>
-                    <div className="flex justify-between items-center text-[8px] text-slate-500 mt-2">
-                      <div className="flex items-center gap-1">
-                        <Clock className="w-2.5 h-2.5" />
-                        <span>{new Date(inc.created_at).toLocaleTimeString()}</span>
-                      </div>
-                      <span className="text-cyan-400/80">{inc.workflow_status}</span>
-                    </div>
-                  </div>
-                ))
-              )}
+        {/* Detail */}
+        <section className="min-w-0">
+          {!selected ? (
+            <div className="plate">
+              <EmptyState
+                title="Pick an incident"
+                body="Select a report from the feed, or file a new failure. The full agent lifecycle streams in here as it happens."
+              />
             </div>
-          </div>
-        </div>
-
-        {/* Right 3 cols: Full workflow timeline debugger details */}
-        <div className="lg:col-span-3 glass-panel p-6 rounded-xl border border-cyan-500/10 flex flex-col min-h-0 lg:h-[calc(100vh-10rem)] overflow-y-auto">
-          {selectedIncident ? (
-            <div className="space-y-6">
-              {/* Telemetry Header */}
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-cyan-500/5 pb-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono text-slate-500">INCIDENT ID #{selectedIncident.id}</span>
-                    <span className={`text-[9px] font-semibold px-2 py-0.5 rounded uppercase bg-cyan-950/40 border border-cyan-500/20 text-cyan-400`}>
-                      Lifecycle: {selectedIncident.workflow_status}
-                    </span>
-                  </div>
-                  <h2 className="text-xl font-bold font-mono text-white mt-1">{selectedIncident.title}</h2>
+          ) : (
+            <div className="space-y-10">
+              <header className="flex flex-wrap items-start justify-between gap-4 border-b border-rule pb-6">
+                <div className="min-w-0">
+                  <span className="font-mono text-2xs uppercase tracking-[0.1em] text-ink-faint">Incident #{selected.id}</span>
+                  <h2 className="display mt-1.5 text-xl">{selected.title}</h2>
+                  <p className="measure mt-2 text-sm text-ink-mute">{selected.description}</p>
                 </div>
-
-                {selectedIncident.status === "open" && (
-                  <button
-                    onClick={() => triggerInvestigation(selectedIncident.id)}
-                    className="flex items-center gap-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 px-4 py-2 rounded font-mono text-xs uppercase"
-                  >
-                    <Activity className="w-4 h-4" />
-                    Start Lifecycle
+                {selected.status === "open" && (
+                  <button onClick={() => api.investigateIncident(selected.id).then(loadIncidents)} className="btn btn-primary">
+                    <Play className="h-3.5 w-3.5" />
+                    Start lifecycle
                   </button>
                 )}
+              </header>
+
+              {/* Lifecycle track */}
+              <div>
+                <div className="label pb-3">Lifecycle</div>
+                <ol className="grid gap-3 sm:grid-cols-6">
+                  {LIFECYCLE.map((s, i) => {
+                    const state = stage < 0 ? "idle" : i < stage ? "done" : i === stage ? "live" : "idle";
+                    return (
+                      <li key={s}>
+                        <div
+                          className={cn(
+                            "h-1 rounded-full transition-colors duration-300",
+                            state === "done" ? "bg-patina" : state === "live" ? "bg-clay" : "bg-paper-deep",
+                          )}
+                        />
+                        <div
+                          className={cn(
+                            "mt-2 font-mono text-2xs uppercase tracking-[0.08em]",
+                            state === "idle" ? "text-ink-faint" : "text-ink-soft",
+                          )}
+                        >
+                          {s.replace("_", " ").toLowerCase()}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
               </div>
 
-              {/* Real-time Workflows console streaming log */}
-              {workflowEvents.length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="text-[10px] font-mono text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                    <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Real-time Workflow Monitor Feed</span>
-                  </h4>
-                  <div className="bg-black/85 border border-slate-900 rounded p-3 font-mono text-[10px] space-y-1.5 max-h-[140px] overflow-y-auto leading-relaxed">
-                    {workflowEvents.map((evt, idx) => (
-                      <div key={idx} className="flex gap-2">
-                        <span className="text-slate-500">[{evt.timestamp}]</span>
-                        <span className="text-cyan-400 font-semibold">&gt; {evt.event}:</span>
-                        <span className="text-slate-300">{evt.message}</span>
-                      </div>
-                    ))}
+              {events.length > 0 && (
+                <div>
+                  <div className="label pb-3">Live agent feed</div>
+                  <div className="terminal">
+                    <div className="terminal-body max-h-44">
+                      {events.map((evt, i) => (
+                        <div key={i} className="flex gap-2">
+                          <span style={{ color: "oklch(58% 0.014 58)" }}>{evt.timestamp}</span>
+                          <span style={{ color: "oklch(72% 0.12 48)" }}>{evt.event}</span>
+                          <span className="min-w-0 flex-1">{evt.message}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Mapped components */}
-              {selectedIncident.affected_components && selectedIncident.affected_components.length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="text-[10px] font-mono text-slate-400 uppercase tracking-wider">Affected Architecture</h4>
+              {selected.affected_components?.length > 0 && (
+                <div>
+                  <div className="label pb-3">Affected components</div>
                   <div className="flex flex-wrap gap-2">
-                    {selectedIncident.affected_components.map(c => (
-                      <span key={c} className="flex items-center gap-1 px-2.5 py-1 bg-cyan-950/20 border border-cyan-500/20 text-cyan-300 font-mono text-xs rounded-lg">
-                        <Layers className="w-3.5 h-3.5 text-cyan-400" />
+                    {selected.affected_components.map((c) => (
+                      <span key={c} className="tag-accent tag">
                         {c}
                       </span>
                     ))}
@@ -439,204 +360,183 @@ export default function IncidentCenter() {
                 </div>
               )}
 
-              {/* Gaps detected */}
-              {selectedIncident.research_questions && selectedIncident.research_questions.length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="text-[10px] font-mono text-slate-400 uppercase tracking-wider">Identified Knowledge Gaps</h4>
-                  <div className="space-y-2">
-                    {selectedIncident.research_questions.map((q, idx) => (
-                      <div key={idx} className="flex items-start gap-2 p-2 bg-slate-950 border border-slate-900 rounded font-mono text-xs text-slate-300">
-                        <HelpCircle className="w-4 h-4 text-cyan-400 mt-0.5 shrink-0" />
-                        <span>{q}</span>
-                      </div>
+              {selected.research_questions?.length > 0 && (
+                <div>
+                  <div className="label pb-3">Knowledge gaps</div>
+                  <ol className="border-t border-rule">
+                    {selected.research_questions.map((q, i) => (
+                      <li key={i} className="grid grid-cols-[36px_1fr] gap-3 border-b border-rule py-3">
+                        <span className="font-mono text-xs tnum text-ink-faint">{String(i + 1).padStart(2, "0")}</span>
+                        <span className="text-sm text-ink-soft">{q}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+
+              {selected.hypotheses?.length > 0 && (
+                <div>
+                  <div className="label pb-3">Hypotheses</div>
+                  <div className="space-y-6">
+                    {selected.hypotheses.map((h) => (
+                      <article key={h.hypothesis_id} className="rounded-lg border border-rule bg-paper-raised p-5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-3">
+                          <span className="font-mono text-2xs uppercase tracking-[0.1em] text-clay-deep">{h.hypothesis_id}</span>
+                          <div className="flex items-center gap-2">
+                            <div className="meter w-20">
+                              <i style={{ width: `${pct(h.confidence)}%` }} />
+                            </div>
+                            <span className="font-mono text-xs tnum text-ink">{pct(h.confidence)}%</span>
+                          </div>
+                        </div>
+                        <p className="measure mt-3 text-sm leading-relaxed text-ink">{h.description}</p>
+
+                        <dl className="mt-4 grid gap-4 border-t border-rule pt-4 sm:grid-cols-2">
+                          <div>
+                            <dt className="font-mono text-2xs uppercase tracking-[0.1em] text-patina-deep">Supports</dt>
+                            <dd className="mt-1 text-xs text-ink-soft">
+                              {h.supporting_evidence.length ? h.supporting_evidence.join(", ") : "Nothing yet"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="font-mono text-2xs uppercase tracking-[0.1em] text-crimson">Contradicts</dt>
+                            <dd className="mt-1 text-xs text-ink-soft">
+                              {h.contradicting_evidence.length ? h.contradicting_evidence.join(", ") : "Nothing yet"}
+                            </dd>
+                          </div>
+                        </dl>
+                        <p className="mt-4 border-t border-rule pt-3 text-xs text-ink-mute">
+                          <span className="font-mono uppercase tracking-[0.1em] text-ink-faint">Verify by </span>
+                          {h.verification_step}
+                        </p>
+                      </article>
                     ))}
                   </div>
                 </div>
               )}
 
-              {/* Hypotheses Matrix */}
-              {selectedIncident.hypotheses && selectedIncident.hypotheses.length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="text-[10px] font-mono text-slate-400 uppercase tracking-wider">Evidence-Based hypotheses matrix</h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {selectedIncident.hypotheses.map((h) => (
-                      <div key={h.hypothesis_id} className="p-4 bg-slate-950/60 border border-slate-900 rounded-xl space-y-3 font-mono text-xs">
-                        <div className="flex justify-between items-center">
-                          <span className="font-bold text-cyan-400 text-sm">{h.hypothesis_id}</span>
-                          <span className="text-[10px] bg-cyan-500/10 text-cyan-400 px-2 py-0.5 rounded">
-                            Confidence: {int(h.confidence * 100)}%
-                          </span>
-                        </div>
-                        <p className="text-slate-300 leading-normal">{h.description}</p>
-                        
-                        <div className="space-y-1 text-[10px] text-slate-400">
-                          <div>
-                            <span className="text-emerald-400 font-semibold">Supporting:</span>{" "}
-                            {h.supporting_evidence.length > 0 ? h.supporting_evidence.join(", ") : "None"}
-                          </div>
-                          <div>
-                            <span className="text-rose-400 font-semibold">Contradicting:</span>{" "}
-                            {h.contradicting_evidence.length > 0 ? h.contradicting_evidence.join(", ") : "None"}
-                          </div>
-                          <div className="pt-2 border-t border-slate-900 mt-2 text-slate-400">
-                            <span className="text-cyan-400">Verify Action:</span> {h.verification_step}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Root Cause Verdict */}
-              {selectedIncident.root_cause_state && (
-                <div className="p-4 bg-slate-950 border border-slate-900 rounded-xl space-y-2">
-                  <div className="flex justify-between items-center">
-                    <h4 className="text-[10px] font-mono text-slate-400 uppercase tracking-wider">Root Cause evaluation Verdict</h4>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                      selectedIncident.root_cause_state === "VERIFIED" ? "bg-emerald-500/10 text-emerald-400" :
-                      selectedIncident.root_cause_state === "HIGH_CONFIDENCE" ? "bg-cyan-500/10 text-cyan-400" :
-                      "bg-amber-500/10 text-amber-400"
-                    }`}>
-                      {selectedIncident.root_cause_state}
+              {selected.root_cause_state && (
+                <div className="rounded-lg border border-rule bg-paper-sunk p-6">
+                  <div className="flex flex-wrap items-baseline justify-between gap-3">
+                    <div className="label">Root cause verdict</div>
+                    <span
+                      className={cn(
+                        "pill",
+                        selected.root_cause_state === "VERIFIED"
+                          ? "pill-done"
+                          : selected.root_cause_state === "HIGH_CONFIDENCE"
+                            ? "pill-info"
+                            : selected.root_cause_state === "REJECTED"
+                              ? "pill-fail"
+                              : "pill-warn",
+                      )}
+                    >
+                      {selected.root_cause_state.replace("_", " ")}
                     </span>
                   </div>
-                  <p className="font-mono text-xs text-slate-300 leading-relaxed">
-                    {selectedIncident.root_cause_summary}
-                  </p>
+                  <p className="measure mt-3 text-sm leading-relaxed text-ink">{selected.root_cause_summary}</p>
                 </div>
               )}
 
-              {/* Proposed Fix Plan patch preview */}
-              {selectedIncident.fix_plan && (
-                <div className="space-y-4">
-                  <div className="p-4 bg-slate-950 border border-slate-900 rounded-xl space-y-3 font-mono text-xs">
-                    <h4 className="text-[10px] text-slate-400 uppercase tracking-wider">Proposed non-destructive Fix Plan</h4>
-                    
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {selected.fix_plan && (
+                <div>
+                  <div className="label pb-3">Proposed fix</div>
+                  <div className="rounded-lg border border-rule bg-paper-raised p-6">
+                    <div className="grid gap-6 sm:grid-cols-2">
                       <div>
-                        <div className="text-[10px] text-slate-400">AFFECTED FILES</div>
-                        <div className="pl-2 mt-1 space-y-1 text-slate-200">
-                          {selectedIncident.fix_plan.affected_files.map(f => (
-                            <div key={f} className="flex items-center gap-1">
-                              <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                        <div className="label">Files touched</div>
+                        <ul className="mt-2 space-y-1">
+                          {selected.fix_plan.affected_files.map((f) => (
+                            <li key={f} className="truncate font-mono text-xs text-ink" title={f}>
                               {f}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <div className="label">Regression risk</div>
+                        <ul className="mt-2 space-y-1">
+                          {selected.fix_plan.regression_risks.map((r) => (
+                            <li key={r} className="text-xs leading-relaxed text-ink-soft">
+                              {r}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+
+                    <div className="mt-6">
+                      <div className="label">Diff preview</div>
+                      <div className="terminal mt-2">
+                        <div className="terminal-body max-h-52 whitespace-pre-wrap">
+                          {selected.fix_plan.proposed_changes.map((change, i) => (
+                            <div key={i} style={{ color: change.trimStart().startsWith("-") ? "oklch(72% 0.12 22)" : "oklch(80% 0.09 165)" }}>
+                              {change}
                             </div>
                           ))}
                         </div>
                       </div>
+                    </div>
+                  </div>
+
+                  {selected.fix_plan_status === "AWAITING_APPROVAL" && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-clay/30 bg-clay-tint p-5">
                       <div>
-                        <div className="text-[10px] text-slate-400 font-semibold text-rose-400">REGRESSION RISKS</div>
-                        <div className="pl-2 mt-1 space-y-1 text-slate-300">
-                          {selectedIncident.fix_plan.regression_risks.map(r => (
-                            <div key={r}>• {r}</div>
-                          ))}
-                        </div>
+                        <div className="text-sm font-semibold text-ink">Your call</div>
+                        <p className="mt-1 text-xs text-ink-soft">Approving authorises a sandboxed verification run. Nothing ships either way.</p>
                       </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="text-[10px] text-slate-400">PROPOSED CHANGES DIFF PREVIEW</div>
-                      <div className="bg-black/90 p-3 rounded text-[10px] space-y-1 text-emerald-400 border border-slate-900 max-h-[140px] overflow-y-auto">
-                        {selectedIncident.fix_plan.proposed_changes.map((change, idx) => (
-                          <div key={idx} className="whitespace-pre-wrap">{change}</div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Human approval system component */}
-                  {selectedIncident.fix_plan_status === "AWAITING_APPROVAL" && (
-                    <div className="p-4 bg-cyan-950/15 border border-cyan-500/20 rounded-xl flex flex-col md:flex-row items-center justify-between gap-4">
-                      <div className="font-mono text-xs space-y-1">
-                        <h4 className="font-bold text-cyan-400 flex items-center gap-1">
-                          <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                          <span>Human-in-the-loop Approval required</span>
-                        </h4>
-                        <p className="text-slate-300">Review diff changes. Approve to authorize Test Agent verification run.</p>
-                      </div>
-                      <div className="flex gap-3 shrink-0">
-                        <button
-                          onClick={() => approveFix(selectedIncident.id)}
-                          className="flex items-center gap-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-4 py-2 rounded font-mono text-xs uppercase"
-                        >
-                          <Check className="w-3.5 h-3.5" /> Approve Fix
+                      <div className="flex gap-2">
+                        <button onClick={() => api.approveFix(selected.id).then(loadIncidents)} className="btn btn-primary btn-sm">
+                          <Check className="h-3.5 w-3.5" />
+                          Approve
                         </button>
-                        <button
-                          onClick={() => rejectFix(selectedIncident.id)}
-                          className="flex items-center gap-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 px-4 py-2 rounded font-mono text-xs uppercase"
-                        >
-                          <X className="w-3.5 h-3.5" /> Reject Fix
+                        <button onClick={() => api.rejectFix(selected.id).then(loadIncidents)} className="btn btn-outline btn-sm">
+                          <X className="h-3.5 w-3.5" />
+                          Reject
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {selectedIncident.fix_plan_status === "APPROVED" && (
-                    <div className="p-3 bg-emerald-950/10 border border-emerald-500/20 rounded-lg text-emerald-400 font-mono text-xs flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4" />
-                      <span>Proposed fix plan APPROVED by developer. Sandboxed tests scheduled.</span>
-                    </div>
+                  {selected.fix_plan_status === "APPROVED" && (
+                    <p className="mt-4 rounded-md bg-patina-tint px-4 py-3 text-xs text-patina-deep">
+                      Approved. Sandboxed tests are scheduled.
+                    </p>
                   )}
-
-                  {selectedIncident.fix_plan_status === "REJECTED" && (
-                    <div className="p-3 bg-rose-950/10 border border-rose-500/20 rounded-lg text-rose-400 font-mono text-xs flex items-center gap-2">
-                      <ShieldX className="w-4 h-4" />
-                      <span>Proposed fix plan REJECTED by developer. Debugging stopped.</span>
-                    </div>
+                  {selected.fix_plan_status === "REJECTED" && (
+                    <p className="mt-4 rounded-md bg-crimson-tint px-4 py-3 text-xs text-crimson">
+                      Rejected. Debugging stopped here.
+                    </p>
                   )}
                 </div>
               )}
 
-              {/* Test Agent verification results */}
-              {selectedIncident.test_results && (
-                <div className="space-y-4">
-                  <div className="p-4 bg-slate-950 border border-slate-900 rounded-xl space-y-3 font-mono text-xs">
-                    <div className="flex justify-between items-center">
-                      <h4 className="text-[10px] text-slate-400 uppercase tracking-wider">Test Agent execution results</h4>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                        selectedIncident.test_results.status === "PASS" ? "bg-emerald-500/10 text-emerald-400" : "bg-rose-500/10 text-rose-400"
-                      }`}>
-                        {selectedIncident.test_results.status}
-                      </span>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="text-[10px] text-slate-400">Captured stdout/stderr Console logs</div>
-                      <div className="bg-black/90 p-3 rounded text-[9px] text-slate-300 border border-slate-900 max-h-[140px] overflow-y-auto whitespace-pre font-mono leading-relaxed">
-                        {selectedIncident.test_results.stdout || selectedIncident.test_results.stderr || "[No output captured]"}
-                      </div>
+              {selected.test_results && (
+                <div>
+                  <div className="flex items-baseline justify-between pb-3">
+                    <div className="label">Test run</div>
+                    <span className={cn("pill", selected.test_results.status === "PASS" ? "pill-done" : "pill-fail")}>
+                      {selected.test_results.status}
+                    </span>
+                  </div>
+                  <div className="terminal">
+                    <div className="terminal-body max-h-52 whitespace-pre-wrap">
+                      {selected.test_results.stdout || selected.test_results.stderr || "No output captured."}
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* Resolution Summary block */}
-              {selectedIncident.status === "resolved" && selectedIncident.resolution_summary && (
-                <div className="p-4 bg-cyan-950/15 border border-cyan-500/20 rounded-xl space-y-2">
-                  <h3 className="font-mono text-xs font-semibold text-cyan-400 uppercase tracking-widest flex items-center gap-1.5">
-                    <CheckCircle className="w-4 h-4 text-emerald-400" />
-                    <span>Resolution Summary</span>
-                  </h3>
-                  <p className="font-mono text-xs text-slate-200 leading-relaxed">
-                    {selectedIncident.resolution_summary}
-                  </p>
+              {selected.status === "resolved" && selected.resolution_summary && (
+                <div className="rounded-lg border border-patina/30 bg-patina-tint p-6">
+                  <div className="label text-patina-deep">Resolved</div>
+                  <p className="measure mt-2 text-sm leading-relaxed text-ink">{selected.resolution_summary}</p>
                 </div>
               )}
-            </div>
-          ) : (
-            <div className="flex-1 flex items-center justify-center font-mono text-slate-500 text-xs">
-              Select or submit an incident failure report to trace the autonomous debugging lifecycle
             </div>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );
-}
-
-// Simple integer parser check
-function int(val: any) {
-  const parsed = parseInt(val, 10);
-  return isNaN(parsed) ? 0 : parsed;
 }

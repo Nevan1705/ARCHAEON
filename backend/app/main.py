@@ -501,6 +501,13 @@ def get_webcmd_workflows(repository_id: int, db: Session = Depends(get_db)):
     """
     return db.query(WebcmdWorkflowModel).filter(WebcmdWorkflowModel.repository_id == repository_id).all()
 
+@app.get("/repositories/{repository_id}/webcmd/history")
+def get_webcmd_history(repository_id: int):
+    """
+    List active running and historical Webcmd command executions across the project.
+    """
+    return WebcmdService.get_execution_history(repository_id)
+
 @app.post("/repositories/{repository_id}/webcmd/run")
 def run_webcmd_command(repository_id: int, payload: WebcmdRun, db: Session = Depends(get_db)):
     """

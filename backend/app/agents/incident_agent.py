@@ -207,7 +207,8 @@ class IncidentAgent:
                             args=args,
                             db=db,
                             repository_id=repo.id,
-                            workflow_goal=goal
+                            workflow_goal=goal,
+                            caller="Incident Agent"
                         )
                         
                         ev_id = f"ev_webcmd_{datetime.utcnow().strftime('%M%S')}"
